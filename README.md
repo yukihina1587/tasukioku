@@ -149,11 +149,29 @@ node agent/src/cli.mjs preview   # what would be sent next
 node agent/src/cli.mjs sync      # send now
 node agent/src/cli.mjs stats     # how much is loaded, and the last send
 node agent/src/cli.mjs snapshot  # copy the records to one file for analysis
+node agent/src/cli.mjs rules     # list decisions and cautions; add chosen ones to AGENTS.md
+node agent/src/cli.mjs export --md  # write the records as Markdown
 ```
 
 See [docs/analytics.md](docs/analytics.md) for querying the copy with DuckDB.
 
 Errors are written to `~/.tasukioku/alerts.log`.
+
+## Turning records into rules
+
+Run these in a recorded project folder.
+
+```bash
+node <path>/agent/src/cli.mjs rules              # decisions and cautions so far
+node <path>/agent/src/cli.mjs rules add f12 f15  # write them into AGENTS.md
+node <path>/agent/src/cli.mjs rules remove f12
+```
+
+Only the titles you choose from this project's list are written, inside a marked block; the rest of the file is left alone, and a file that is not UTF-8 is not touched. It asks first and writes nothing without a terminal. Read each line: it becomes an instruction to your agents, and records can carry text picked up from web pages or files. A rule is a request to the agent, not something that blocks an action. For Claude Code, put `@AGENTS.md` in `CLAUDE.md`.
+
+## Markdown export
+
+`export --md` writes one file per project and month to `~/.tasukioku/export-md` (or `--out <folder>`, which must be empty or an earlier export). Records that look private are left out unless you add `--private`. It uses the sync token.
 
 ## Cloudflare free plan
 

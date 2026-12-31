@@ -2,7 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-const COMMANDS = ['tokens', 'setup', 'preview', 'sync', 'stats', 'import', 'ui', 'switch', 'snapshot'];
+const COMMANDS = ['tokens', 'setup', 'preview', 'sync', 'stats', 'import', 'ui', 'switch', 'snapshot', 'rules', 'export'];
 
 async function setup() {
   const { runSetup } = await import('./setup.mjs');
@@ -47,6 +47,14 @@ async function change([target]) {
   finally { rl.close(); }
 }
 
+async function rules(args) {
+  const cfg = (await import('./config.mjs')).loadConfig();
+  // The preview must be visible too, so output sent to a file does not count as a terminal.
+  const rl = process.stdin.isTTY && process.stdout.isTTY ? (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout }) : null;
+  try { await (await import('./rules.mjs')).runRules(cfg, args, { ask: rl && (q => rl.question(q)) }); }
+  finally { rl?.close(); }
+}
+
 async function main(command, flags) {
   if (!COMMANDS.includes(command)) {
     console.error(`usage: node agent/src/cli.mjs <${COMMANDS.join('|')}>`);
@@ -59,6 +67,8 @@ async function main(command, flags) {
   if (command === 'ui') return viewer();
   if (command === 'switch') return change(flags);
   if (command === 'snapshot') return (await import('./snapshot.mjs')).runSnapshot(flags[0]);
+  if (command === 'rules') return rules(flags);
+  if (command === 'export') return (await import('./export-md.mjs')).runExport((await import('./config.mjs')).loadConfig(), flags);
   if (command === 'stats') return (await import('./stats.mjs')).runStats();
   const cfg = (await import('./config.mjs')).loadConfig();
   const sync = await import('./sync.mjs');
