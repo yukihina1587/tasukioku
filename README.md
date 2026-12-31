@@ -1,4 +1,9 @@
-# tasukioku
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo.svg" alt="tasukioku" width="330">
+  </picture>
+</h1>
 
 [日本語](README.ja.md)
 

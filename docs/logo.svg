@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="128" viewBox="0 0 440 128"><!-- sash worn across: one band passing over a card -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#1f2933"/>
+  <clipPath id="round"><rect x="8" y="8" width="112" height="112" rx="26"/></clipPath>
+  <g clip-path="url(#round)">
+  <path d="M8 82 L82 8 L112 8 L8 112 Z" fill="#d9480f"/>
+  <path d="M46 120 L120 46 L120 70 L70 120 Z" fill="#f2a93b"/>
+  </g><text x="144" y="82" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="56" font-weight="700" fill="#1f2933">tasu<tspan fill="#d9480f">kioku</tspan></text></svg>
