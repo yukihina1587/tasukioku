@@ -3,6 +3,8 @@ import { HttpError, json, readJson, requireToken, text } from './http.mjs';
 import { handleMcp } from './mcp.mjs';
 import { LIMITS, resolveProject } from './store.mjs';
 import { syncBatch } from './sync.mjs';
+import { uiPage } from './ui-page.mjs';
+import { UI_ROUTES } from './ui.mjs';
 
 const ROUTES = {
   'POST /v1/projects/resolve': ['SYNC_TOKEN', async (request, env) => {
@@ -23,7 +25,10 @@ export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (request.method === 'GET' && pathname === '/health') return json({ ok: true });
-    const route = ROUTES[`${request.method} ${pathname}`];
+    // The page itself holds no data; its API below needs the token.
+    if (request.method === 'GET' && pathname === '/ui') return uiPage();
+    const name = `${request.method} ${pathname}`;
+    const route = ROUTES[name] ?? (Object.hasOwn(UI_ROUTES, name) ? ['MCP_TOKEN', (req, env) => UI_ROUTES[name](req, env.DB)] : null);
     if (!route) return json({ error: 'not found' }, 404);
     try {
       const [secret, handler] = route;

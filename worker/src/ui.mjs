@@ -1,0 +1,97 @@
+// Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN.
+import { tokenize } from '../../spec/tokenize.mjs';
+import { categorize, inferRepo, PRIVATE_CATEGORIES } from './classify.mjs';
+import { HttpError, json, readJson, text } from './http.mjs';
+import { deleteRecord, getRecords, toRef } from './store.mjs';
+
+const PAGE = 50;
+const REINDEX_BATCH = 100;
+const REINDEX_CHARS = 2000;
+const NONE = '-';
+const FROM = 'FROM records r LEFT JOIN projects p ON p.id = r.project_id';
+
+async function stats(db) {
+  const group = async (column, from = 'FROM records r') => (await db.prepare(
+    `SELECT COALESCE(${column}, '${NONE}') AS name, COUNT(*) AS count ${from} WHERE r.deleted = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 100`).all()).results;
+  const [repo, category, kind, type, tool, project] = await Promise.all([
+    group('r.repo'), group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
+  const pending = (await db.prepare('SELECT COUNT(*) AS n FROM records WHERE deleted = 0 AND category IS NULL').first()).n;
+  return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES };
+}
+
+function filters(query) {
+  const where = ['r.deleted = 0'];
+  const values = [];
+  for (const [name, column] of [['repo', 'r.repo'], ['category', 'r.category'], ['kind', 'r.kind'], ['type', 'r.type'], ['tool', 'r.tool'], ['project', 'p.key']]) {
+    const value = query.get(name);
+    if (!value) continue;
+    if (value === NONE) { where.push(`${column} IS NULL`); continue; }
+    where.push(`${column} = ?`);
+    values.push(value.slice(0, 200));
+  }
+  // The cursor carries the ref too: imported records often share a timestamp.
+  const [at, ref] = (query.get('before') || '').split(':').map(Number);
+  if (query.get('before') && Number.isFinite(at)) { where.push('(r.occurred_at, r.ref) < (?, ?)'); values.push(at, ref || 0); }
+  return { where, values };
+}
+
+async function list(db, query) {
+  const { where, values } = filters(query);
+  let from = FROM;
+  const words = tokenize(text(query.get('q') ?? '', 'q', 300) ?? '').split(' ').filter(Boolean);
+  if (words.length) {
+    from += ' JOIN records_fts f ON f.rowid = r.ref';
+    where.push('records_fts MATCH ?');
+    values.push(words.map(w => `"${w.replaceAll('"', '""')}"`).join(' AND '));
+  }
+  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, p.key AS project
+    ${from} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.ref DESC LIMIT ${PAGE}`).bind(...values).all();
+  return {
+    items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
+    next: results.length === PAGE ? `${results.at(-1).occurred_at}:${results.at(-1).ref}` : null,
+  };
+}
+
+async function detail(db, ref) {
+  const [row] = await getRecords(db, [ref]);
+  if (!row) throw new HttpError(404, 'record not found');
+  const { title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at } = row;
+  return { ref, title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at, files: JSON.parse(row.files) };
+}
+
+// Fills repo and category for records stored before these columns existed, a batch per call.
+// One statement per batch: the free plan allows 50 queries and little CPU per request.
+async function reindex(db) {
+  const { results } = await db.prepare(`SELECT r.ref, r.title, substr(r.body, 1, ${REINDEX_CHARS}) AS body, r.files, p.key AS project ${FROM}
+    WHERE r.deleted = 0 AND r.category IS NULL LIMIT ${REINDEX_BATCH}`).all();
+  if (!results.length) {
+    await shareRepos(db);
+    return { done: 0 };
+  }
+  const rows = results.map(row => {
+    const files = JSON.parse(row.files);
+    return { ref: row.ref, repo: inferRepo(files, row.project), category: categorize(row.title, row.body, files) };
+  });
+  await db.prepare(`UPDATE records SET repo = j.value ->> 'repo', category = j.value ->> 'category'
+    FROM json_each(?) j WHERE records.ref = j.value ->> 'ref'`).bind(JSON.stringify(rows)).run();
+  return { done: rows.length };
+}
+
+// A record without file paths takes the most common repository of its session. Only rows that
+// can be filled are written, and each session is ranked once.
+export function shareRepos(db, sessions) {
+  const only = sessions ? `AND session IN (${sessions.map(() => '?').join(',')})` : '';
+  return db.prepare(`UPDATE records SET repo = s.repo FROM (
+      SELECT session, repo, ROW_NUMBER() OVER (PARTITION BY session ORDER BY COUNT(*) DESC) AS place
+      FROM records WHERE repo IS NOT NULL AND session IS NOT NULL ${only} GROUP BY session, repo) s
+    WHERE s.place = 1 AND records.session = s.session AND records.repo IS NULL AND records.deleted = 0`)
+    .bind(...(sessions ?? [])).run();
+}
+
+export const UI_ROUTES = {
+  'GET /ui/api/stats': async (request, db) => json(await stats(db)),
+  'GET /ui/api/records': async (request, db) => json(await list(db, new URL(request.url).searchParams)),
+  'GET /ui/api/record': async (request, db) => json(await detail(db, new URL(request.url).searchParams.get('ref') ?? '')),
+  'POST /ui/api/delete': async (request, db) => json(await deleteRecord(db, String((await readJson(request)).ref))),
+  'POST /ui/api/reindex': async (request, db) => json(await reindex(db)),
+};

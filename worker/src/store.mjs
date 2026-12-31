@@ -1,4 +1,5 @@
 import { tokenize } from '../../spec/tokenize.mjs';
+import { categorize } from './classify.mjs';
 import { HttpError, text } from './http.mjs';
 
 export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
@@ -31,9 +32,9 @@ const savedProject = (db, key) => (key ? resolveProject(db, text(key, 'project',
 export async function saveMemory(db, args) {
   const title = text(args.title, 'title', LIMITS.title, { required: true });
   const body = text(args.body, 'body', LIMITS.body, { required: true });
-  const row = await db.prepare(`INSERT INTO records (kind, project_id, title, body, tags, occurred_at, tok_title, tok_body)
-    VALUES ('note', ?, ?, ?, ?, ?, ?, ?) RETURNING ref, kind, version`)
-    .bind(await savedProject(db, args.project), title, body, JSON.stringify(tagList(args.tags)), Date.now(), tokenize(title), tokenize(body))
+  const row = await db.prepare(`INSERT INTO records (kind, project_id, title, body, tags, occurred_at, tok_title, tok_body, category)
+    VALUES ('note', ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ref, kind, version`)
+    .bind(await savedProject(db, args.project), title, body, JSON.stringify(tagList(args.tags)), Date.now(), tokenize(title), tokenize(body), categorize(title, body))
     .first();
   return { ref: toRef(row), version: row.version };
 }
@@ -52,9 +53,9 @@ export async function updateMemory(db, args) {
   const title = text(args.title, 'title', LIMITS.title) ?? row.title;
   const body = text(args.body, 'body', LIMITS.body) ?? row.body;
   const tags = args.tags ? JSON.stringify(tagList(args.tags)) : row.tags;
-  const result = await db.prepare(`UPDATE records SET title = ?, body = ?, tags = ?, tok_title = ?, tok_body = ?,
+  const result = await db.prepare(`UPDATE records SET title = ?, body = ?, tags = ?, tok_title = ?, tok_body = ?, category = ?,
     version = version + 1, occurred_at = ? WHERE ref = ? AND version = ? AND deleted = 0`)
-    .bind(title, body, tags, tokenize(title), tokenize(body), Date.now(), row.ref, args.base_version).run();
+    .bind(title, body, tags, tokenize(title), tokenize(body), categorize(title, body), Date.now(), row.ref, args.base_version).run();
   if (!result.meta.changes) throw new HttpError(409, `version conflict: current version is ${row.version}`);
   return { ref: args.ref, version: args.base_version + 1 };
 }
@@ -64,7 +65,7 @@ export async function deleteRecord(db, ref) {
   if (!row) throw new HttpError(404, 'record not found');
   // Keep only the id so a later sync cannot restore the content.
   await db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
-    tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref).run();
+    tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', repo = NULL, category = NULL, tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref).run();
   return { ref, deleted: true };
 }
 

@@ -1,3 +1,4 @@
+import { inferRepo } from '../src/classify.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -131,4 +132,43 @@ test('type, session, tool and files are stored, filtered and searchable', async 
   assert.equal((await search({ query: 'timezone', type: 'decision' })).length, 0);
   const context = await (await call('/v1/context?project=local:columns', 'mcp-t')).text();
   assert.ok(context.includes('[bugfix] fixed the clock'));
+});
+
+test('the viewer classifies, groups by repository, filters and deletes, only with the token', async () => {
+  const id = await project('local:repos');
+  const at = Date.now() - 1000;
+  await send([
+    { id: 'u1', project_id: id, content_hash: 'h', occurred_at: at, title: 'changed the parser', body: 'x', session: 'sv', files: ['C:/w/repos/alpha/src/p.mjs'] },
+    { id: 'u2', project_id: id, content_hash: 'h', occurred_at: at + 1, title: '睡眠と体調の話', body: '病院', session: 'other' },
+  ], [{ id: 'u3', project_id: id, content_hash: 'h', occurred_at: at + 2, request: 'follow up', session: 'sv' }]);
+  assert.equal((await call('/ui/api/records', '')).status, 401);
+  assert.equal((await call('/ui/api/stats', 'sync-t')).status, 401);
+  const get = async path => (await call(path, 'mcp-t')).json();
+  const alpha = await get('/ui/api/records?repo=alpha');
+  assert.equal(alpha.items.length, 2, 'the turn takes the repository of its session');
+  const health = await get('/ui/api/records?project=local:repos&category=health');
+  assert.equal(health.items[0].private, true);
+  assert.equal((await get('/ui/api/records?repo=alpha&q=parser')).items.length, 1);
+  assert.ok((await get('/ui/api/stats')).repo.some(r => r.name === 'alpha'));
+  await call('/ui/api/delete', 'mcp-t', { ref: health.items[0].ref });
+  assert.equal((await get('/ui/api/records?project=local:repos&category=health')).items.length, 0);
+  assert.equal((await get('/ui/api/record?ref=' + alpha.items[0].ref)).ref, alpha.items[0].ref);
+  const page = await call('/ui', '');
+  assert.match(page.headers.get('content-security-policy'), /script-src 'sha256-/);
+  // Records stored before the columns existed are classified in batches.
+  const sql = spawnSync(process.execPath, [fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url)), 'd1', 'execute', 'DB', '--local', '--persist-to', persistTo, '--command',
+    "UPDATE records SET repo = NULL, category = NULL WHERE session = 'sv'"], { cwd: fileURLToPath(new URL('..', import.meta.url)) });
+  assert.equal(sql.status, 0, String(sql.stderr));
+  const reindex = async () => (await call('/ui/api/reindex', 'mcp-t', {})).json();
+  assert.equal((await reindex()).done, 2);
+  assert.equal((await reindex()).done, 0);
+  assert.equal((await get('/ui/api/records?repo=alpha')).items.length, 2);
+});
+
+test('repository comes from the parent folder, otherwise the project itself', () => {
+  assert.equal(inferRepo(['C:/w/repos/alpha/src/a.js'], 'local:repos'), 'alpha');
+  assert.equal(inferRepo(['C:/home/u/tasukioku/worker/src/ui.mjs'], 'local:tasukioku'), 'tasukioku');
+  assert.equal(inferRepo(['src/a.js'], 'github.com/u/app'), 'app');
+  assert.equal(inferRepo(['C:/elsewhere/a.js'], 'local:app'), null);
+  assert.equal(inferRepo(['C:/w/repos/notes.md'], 'local:repos'), null);
 });

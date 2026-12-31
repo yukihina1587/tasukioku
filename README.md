@@ -81,6 +81,12 @@ The tool may ask you to approve these calls. `codex exec` (non-interactive) canc
 - Turns containing a word in `denyTerms` are not recorded; words in `redactTerms` are masked (both in `~/.tasukioku/config.json`)
 - Common API key and password formats are masked. **Masking cannot find every secret**
 
+## Viewer
+
+![The viewer with demo data](docs/viewer.png)
+
+Open `<URL>/ui` and enter the contents of `~/.tasukioku/mcp-token` to browse, search, filter by repository and category, and delete records. See [docs/viewer.md](docs/viewer.md).
+
 ## Coming from claude-mem
 
 ```bash

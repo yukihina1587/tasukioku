@@ -81,6 +81,12 @@ node agent/src/cli.mjs setup
 - `denyTerms` の言葉を含むやり取りは記録せず、`redactTerms` の言葉は伏せ字にします（どちらも `~/.tasukioku/config.json`）
 - よくある形式の APIキーやパスワードは伏せ字にします。**すべての秘密情報を見つけることはできません**
 
+## 画面で見る
+
+![デモ用データを表示した画面](docs/viewer.png)
+
+ブラウザで `<URL>/ui` を開き、`~/.tasukioku/mcp-token` の中身を入力すると、記録の一覧、検索、リポジトリや分類での絞り込み、削除ができます。詳しくは [docs/viewer.ja.md](docs/viewer.ja.md) を見てください。
+
 ## claude-mem からの乗り換え
 
 ```bash

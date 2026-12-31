@@ -1,3 +1,5 @@
+import { categorize, inferRepo } from './classify.mjs';
+import { shareRepos } from './ui.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS } from './store.mjs';
@@ -50,19 +52,20 @@ async function existing(db, records) {
 
 function write(db, r, meta) {
   return db.prepare(`INSERT INTO records (ext_id, kind, project_id, title, body, result, next_steps, source, device,
-      content_hash, occurred_at, tok_title, tok_body, type, session, tool, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      content_hash, occurred_at, tok_title, tok_body, type, session, tool, files, repo, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(kind, ext_id) DO UPDATE SET title = excluded.title, body = excluded.body, result = excluded.result,
       next_steps = excluded.next_steps, content_hash = excluded.content_hash, occurred_at = excluded.occurred_at,
       tok_title = excluded.tok_title, tok_body = excluded.tok_body, type = excluded.type, session = excluded.session,
-      tool = excluded.tool, files = excluded.files, version = version + 1
+      tool = excluded.tool, files = excluded.files, repo = excluded.repo, category = excluded.category, version = version + 1
     WHERE records.deleted = 0`)
     .bind(r.id, r.kind, r.projectId, r.title, r.body, r.result, r.next, meta.source, meta.device,
-      r.hash, r.at, tokenize(r.title), tokenize([r.body, ...r.files].join('\n')), r.type, r.session, r.tool, JSON.stringify(r.files));
+      r.hash, r.at, tokenize(r.title), tokenize([r.body, ...r.files].join('\n')), r.type, r.session, r.tool, JSON.stringify(r.files),
+      inferRepo(r.files, meta.projects.get(r.projectId)), categorize(r.title, r.body, r.files));
 }
 
 async function knownProjects(db) {
-  const { results } = await db.prepare('SELECT id FROM projects').all();
-  return new Set(results.map(row => row.id));
+  const { results } = await db.prepare('SELECT id, key FROM projects').all();
+  return new Map(results.map(row => [row.id, row.key]));
 }
 
 export async function syncBatch(db, payload) {
@@ -81,10 +84,14 @@ export async function syncBatch(db, payload) {
     const before = old.get(`${record.kind}:${record.id}`);
     if (before?.deleted) return { id, status: 'deleted' };
     if (before?.content_hash === record.hash) return { id, status: 'duplicate' };
-    writes.push(write(db, record, meta));
+    writes.push(write(db, record, { ...meta, projects }));
     return { id, status: 'accepted' };
   });
   // A storage failure throws, so the client keeps the data and retries the whole batch.
-  if (writes.length) await db.batch(writes);
+  if (writes.length) {
+    await db.batch(writes);
+    const sessions = [...new Set(records.map(r => r.session).filter(Boolean))];
+    if (sessions.length) await shareRepos(db, sessions);
+  }
   return { results };
 }
