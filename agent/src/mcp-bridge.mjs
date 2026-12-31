@@ -4,6 +4,7 @@ import os from 'node:os';
 import { createInterface } from 'node:readline';
 import { loadConfig, readToken } from './config.mjs';
 import { mask } from './mask.mjs';
+import { serverFetch } from './server.mjs';
 
 const TIMEOUT_MS = 15000;
 const flag = process.argv.indexOf('--home');
@@ -21,7 +22,7 @@ function clean(message, cfg) {
 
 async function forward(message) {
   const cfg = loadConfig(home);
-  const response = await fetch(`${cfg.endpoint}/mcp`, {
+  const response = await serverFetch(cfg)(`${cfg.endpoint}/mcp`, {
     method: 'POST',
     headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
     body: JSON.stringify(clean(message, cfg)),

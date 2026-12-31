@@ -3,6 +3,7 @@ import { HttpError, json, readJson, requireToken, text } from './http.mjs';
 import { handleMcp } from './mcp.mjs';
 import { LIMITS, resolveProject } from './store.mjs';
 import { syncBatch } from './sync.mjs';
+import { exportRecords, importRecords } from './transfer.mjs';
 import { uiPage } from './ui-page.mjs';
 import { UI_ROUTES } from './ui.mjs';
 
@@ -13,6 +14,8 @@ const ROUTES = {
     return json({ project_id: await resolveProject(env.DB, key, text(body.display_name, 'display_name', LIMITS.key)) });
   }],
   'POST /v1/sync/batch': ['SYNC_TOKEN', async (request, env) => json(await syncBatch(env.DB, await readJson(request)))],
+  'GET /v1/export': ['SYNC_TOKEN', async (request, env) => json(await exportRecords(env.DB, new URL(request.url).searchParams.get('after')))],
+  'POST /v1/import': ['SYNC_TOKEN', async (request, env) => json(await importRecords(env.DB, await readJson(request)))],
   'GET /v1/context': ['MCP_TOKEN', async (request, env) => {
     const query = new URL(request.url).searchParams;
     return new Response(await buildContext(env.DB, { project: query.get('project'), maxChars: query.get('max_chars') }),

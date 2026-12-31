@@ -2,7 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-const COMMANDS = ['tokens', 'setup', 'preview', 'sync', 'stats', 'import'];
+const COMMANDS = ['tokens', 'setup', 'preview', 'sync', 'stats', 'import', 'ui', 'switch', 'snapshot'];
 
 async function setup() {
   const { runSetup } = await import('./setup.mjs');
@@ -32,6 +32,21 @@ async function importHistory([from, ...rest]) {
   } finally { rl.close(); }
 }
 
+async function viewer() {
+  const cfg = (await import('./config.mjs')).loadConfig();
+  const tokenFile = path.join(cfg.dir, 'mcp-token');
+  if (!cfg.local) return console.log(`ブラウザで開いてください: ${cfg.endpoint}/ui\n鍵: ${tokenFile} の中身`);
+  const { url } = await (await import('./ui-server.mjs')).startViewer(cfg);
+  console.log(`ブラウザで開いてください: ${url}\n鍵: ${tokenFile} の中身\n終了するには Ctrl+C を押してください。`);
+}
+
+async function change([target]) {
+  if (!process.stdin.isTTY) return console.log('確認できないため、何もしていません。端末から実行してください。');
+  const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout });
+  try { await (await import('./switch.mjs')).runSwitch(target, { ask: q => rl.question(q) }); }
+  finally { rl.close(); }
+}
+
 async function main(command, flags) {
   if (!COMMANDS.includes(command)) {
     console.error(`usage: node agent/src/cli.mjs <${COMMANDS.join('|')}>`);
@@ -41,6 +56,9 @@ async function main(command, flags) {
   if (command === 'tokens') return (await import('./setup.mjs')).createTokens();
   if (command === 'setup') return setup();
   if (command === 'import') return importHistory(flags);
+  if (command === 'ui') return viewer();
+  if (command === 'switch') return change(flags);
+  if (command === 'snapshot') return (await import('./snapshot.mjs')).runSnapshot(flags[0]);
   if (command === 'stats') return (await import('./stats.mjs')).runStats();
   const cfg = (await import('./config.mjs')).loadConfig();
   const sync = await import('./sync.mjs');

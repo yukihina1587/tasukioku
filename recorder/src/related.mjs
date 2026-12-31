@@ -1,5 +1,6 @@
 // Finds a few past records related to the current prompt on the user's own server.
 import { readToken } from '../../agent/src/config.mjs';
+import { serverFetch } from '../../agent/src/server.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 
 const TIMEOUT_MS = 1500;
@@ -26,7 +27,7 @@ export async function relatedHint(cfg, key, prompt, shown) {
   const query = prompt.length >= MIN_PROMPT ? searchWords(prompt) : '';
   const words = query.split(' ').filter(Boolean);
   if (words.length < 2) return { text: '', refs: [] };
-  const response = await fetch(`${cfg.endpoint}/mcp`, {
+  const response = await serverFetch(cfg)(`${cfg.endpoint}/mcp`, {
     method: 'POST',
     headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query, project: key, limit: CANDIDATES } } }),

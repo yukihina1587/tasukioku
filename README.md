@@ -14,7 +14,7 @@ Shared memory for your AI coding tools, across tools and PCs, with automatic han
 - **Automatic**: hooks record each turn and give the next session a short handoff.
 - **No tokens spent on recording**: the handoff is built from your prompt, the edited file names and the final answer. No model is called.
 - **Across tools**: Claude Code, Codex CLI, Antigravity CLI (agy), Muse Code.
-- **Your own server**: a Cloudflare Worker and D1 database in your account. There is no shared service.
+- **Your data stays yours**: keep it in one file on your PC, or in a Cloudflare Worker and D1 database in your own account to share it between PCs. There is no shared service.
 
 ![A task done in Claude Code, then picked up in Antigravity CLI](docs/handoff-demo.svg)
 
@@ -22,11 +22,47 @@ Shared memory for your AI coding tools, across tools and PCs, with automatic han
 
 **Status: early.** On Windows, all four tools have recorded real conversations to a Cloudflare server. macOS and Linux have not been tried with the real tools. Recording of edited file names was confirmed with Claude Code only.
 
-## Requirements
+## Quick start (this PC only)
 
-Node 22.19+ (the deploy tool needs it), a Cloudflare account, and at least one of the tools above.
+Needs Node 22.16+ and at least one of the tools above. No account, no server, no `npm install`.
 
-## 1. Deploy your server
+```bash
+git clone https://github.com/yukihina1587/tasukioku
+cd tasukioku
+node agent/src/cli.mjs setup   # press Enter at the first question
+```
+
+`setup` asks for the folder to record, then asks before adding hooks and the search/save tools to each tool it finds. Messages are in Japanese for now.
+
+- **Codex**: hooks do not run until you trust them with `/hooks`.
+- Keep the cloned repository where it is: the hooks run from it.
+
+## This PC or Cloudflare
+
+| | This PC | Cloudflare |
+|---|---|---|
+| Stored in | `~/.tasukioku/memory.db` | your own D1 database |
+| Account | none | Cloudflare |
+| Handoff between tools | yes | yes |
+| Handoff between PCs | no | yes |
+| Viewer | `node agent/src/cli.mjs ui` | `<URL>/ui` |
+
+On this PC the file is not encrypted, and if the PC is lost so are the records.
+
+Move between them at any time. You see the number of records first, and the old copy stays:
+
+```bash
+node agent/src/cli.mjs switch https://<your-worker>.workers.dev
+node agent/src/cli.mjs switch local
+```
+
+Record numbers such as `f12` differ between the two.
+
+## Using Cloudflare
+
+Needs Node 22.19+ for the deploy tool.
+
+### 1. Deploy your server
 
 ```bash
 cd worker
@@ -36,34 +72,25 @@ npx wrangler d1 create tasukioku   # put the printed database_id into wrangler.t
 npm run deploy
 ```
 
-## 2. Create and register tokens
+### 2. Create and register tokens
 
 ```bash
 cd ..
-node agent/src/cli.mjs tokens
+node agent/src/cli.mjs tokens   # keeps tokens that already exist
 cd worker
 npx wrangler secret put SYNC_TOKEN   # contents of ~/.tasukioku/sync-token
 npx wrangler secret put MCP_TOKEN    # contents of ~/.tasukioku/mcp-token
 ```
 
-## 3. Set up this PC
+### 3. Use it
 
-```bash
-cd ..
-node agent/src/cli.mjs setup
-```
-
-`setup` asks for the server URL, the folder to record, and then asks before adding hooks and the search/save tools to each tool it finds. Automatic sending is on only if you answer `y`. Messages are in Japanese for now.
-
-- **Codex**: hooks do not run until you trust them with `/hooks`.
-- **Another PC**: copy the two token files first, then run `setup`. Keep the same folder name.
-- Keep the cloned repository where it is: the hooks run from it.
+Already set up on this PC: run `switch <URL>`. New PC: copy the two token files, run `setup` and enter the URL. Keep the same folder name. Automatic sending is on only if you agree.
 
 ## Optional AI distilling
 
 If you answer `y` in `setup`, each finished turn is passed to one `claude` call (model `haiku`, change with `distillModel`) that stores typed records: discovery, decision, bugfix, change, caution. This uses tokens; `stats` shows how many. Very short turns are skipped and there are at most 100 calls a day (`distillDailyLimit`). The turn is masked before it is sent to the model. It needs the native `claude` executable, whichever tool did the work.
 
-When automatic sending is on, up to three records related to your prompt are also suggested to the model. The words of the prompt are sent to your server for that; set `"promptHints": false` to stop it.
+Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it.
 
 ## Search and save
 
@@ -85,7 +112,7 @@ The tool may ask you to approve these calls. `codex exec` (non-interactive) canc
 
 ![The viewer with demo data](docs/viewer.png)
 
-Open `<URL>/ui` and enter the contents of `~/.tasukioku/mcp-token` to browse, search, filter by repository and category, and delete records. See [docs/viewer.md](docs/viewer.md).
+With Cloudflare, open `<URL>/ui`; for this PC, run `node agent/src/cli.mjs ui`. Enter the contents of `~/.tasukioku/mcp-token` to browse, search, filter by repository and category, and delete records. See [docs/viewer.md](docs/viewer.md).
 
 ## Coming from claude-mem
 
@@ -101,11 +128,16 @@ Brings your claude-mem history over: observations become findings, summaries bec
 node agent/src/cli.mjs preview   # what would be sent next
 node agent/src/cli.mjs sync      # send now
 node agent/src/cli.mjs stats     # how much is loaded, and the last send
+node agent/src/cli.mjs snapshot  # copy the records to one file for analysis
 ```
+
+See [docs/analytics.md](docs/analytics.md) for querying the copy with DuckDB.
 
 Errors are written to `~/.tasukioku/alerts.log`.
 
 ## Cloudflare free plan
+
+D1 limits how many rows can be written per day. Normal use stays far below it, but moving or importing thousands of records in one day can reach it. Records then wait on your PC and are sent after midnight UTC.
 
 Measured with dummy data: CPU time per request was at most 9 ms for sends of the size the client uses, and 1–3 ms for loading a handoff or searching (the free limit is 10 ms). Requests near the server's maximum size took up to 28 ms.
 

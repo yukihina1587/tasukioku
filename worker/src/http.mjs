@@ -28,7 +28,9 @@ export async function requireToken(request, expected) {
   if (!expected) throw new HttpError(503, 'token is not configured');
   const given = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
   const [a, b] = await Promise.all([digest(given), digest(expected)]);
-  if (!crypto.subtle.timingSafeEqual(a, b)) throw new HttpError(401, 'unauthorized');
+  // Both digests are compared in full, so the time taken says nothing about the token.
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+  if (x.reduce((diff, byte, i) => diff | (byte ^ y[i]), 0) !== 0) throw new HttpError(401, 'unauthorized');
 }
 
 export function text(value, name, max, { required = false } = {}) {

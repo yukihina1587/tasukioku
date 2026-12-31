@@ -10,6 +10,8 @@ import { registerMcp } from './register.mjs';
 import { detectTools, installTool, TOOLS } from './tools.mjs';
 
 const MIN_NODE = [22, 13];
+// Keeping memory on this PC needs full-text search in Node's SQLite.
+const MIN_NODE_LOCAL = [22, 16];
 const TOKEN_NAMES = ['sync-token', 'mcp-token'];
 const RETRIES = 3;
 
@@ -25,14 +27,22 @@ export function createTokens({ home = os.homedir(), log = console.log } = {}) {
   log('同じ値をサーバーに登録してください: wrangler secret put SYNC_TOKEN / MCP_TOKEN（README 参照）');
 }
 
+const missingTokens = home => TOKEN_NAMES.filter(name => !fs.existsSync(path.join(dataDir(home), name)))
+  .map(name => `${name} がありません。cli.mjs tokens で作るか、他のPCからコピーしてください。`);
+
+const savedEndpoint = home => (fs.existsSync(configFile(home)) ? JSON.parse(fs.readFileSync(configFile(home), 'utf8')).endpoint : null);
+
+const older = (version, [major, minor]) => {
+  const [a, b] = version.split('.').map(Number);
+  return a < major || (a === major && b < minor);
+};
+
 export function checkPrerequisites({ home, nodeVersion = process.versions.node }) {
   const problems = [];
-  const [major, minor] = nodeVersion.split('.').map(Number);
-  if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) problems.push(`Node ${MIN_NODE.join('.')} 以降が必要です。`);
-  for (const name of TOKEN_NAMES) {
-    if (!fs.existsSync(path.join(dataDir(home), name))) problems.push(`${name} がありません。cli.mjs tokens で作るか、他のPCからコピーしてください。`);
-  }
-  return problems;
+  if (older(nodeVersion, MIN_NODE)) problems.push(`Node ${MIN_NODE.join('.')} 以降が必要です。`);
+  // A new setup or one kept on this PC needs no tokens from elsewhere.
+  const endpoint = savedEndpoint(home);
+  return endpoint && endpoint !== 'local' ? [...problems, ...missingTokens(home)] : problems;
 }
 
 async function askUntil(ask, log, question, valid, message) {
@@ -62,8 +72,8 @@ async function fixFolders({ home, ask, log }) {
 async function ensureConfig({ home, ask, log }) {
   const file = configFile(home);
   if (fs.existsSync(file)) return log(`config.json は既存のものを使います: ${file}`);
-  const endpoint = await askUntil(ask, log, 'サーバーの URL（https://...workers.dev）: ',
-    a => (isSafeEndpoint(a.replace(/\/$/, '')) ? a.replace(/\/$/, '') : null), 'URL は https:// で始めてください。');
+  const endpoint = await askUntil(ask, log, '保存先。このPCだけなら Enter、Cloudflare を使うなら URL（https://...workers.dev）: ',
+    a => (!a || a === 'local' ? 'local' : isSafeEndpoint(a.replace(/\/$/, '')) ? a.replace(/\/$/, '') : null), 'URL は https:// で始めてください。');
   const hostname = os.hostname().toLowerCase();
   const device = (await ask(`このPCの名前 [${hostname}]: `)).trim() || hostname;
   const folder = await askUntil(ask, log, '記録する作業フォルダ（フルパス）: ', existingFolder, '存在するフォルダのフルパスを入力してください。');
@@ -131,6 +141,20 @@ export async function runSetup({ home = os.homedir(), ask, log = console.log, sy
     return { ok: false, reason: 'prerequisites' };
   }
   await ensureConfig({ home, ask, log });
+  const local = savedEndpoint(home) === 'local';
+  if (local && older(process.versions.node, MIN_NODE_LOCAL)) {
+    log(`- このPCに記憶を置くには Node ${MIN_NODE_LOCAL.join('.')} 以降が必要です。`);
+    return { ok: false, reason: 'prerequisites' };
+  }
+  if (local) {
+    createTokens({ home, log: () => {} });
+    // Made now so that the first hooks do not race to create it.
+    (await import('./local-db.mjs')).openLocalDb(dataDir(home)).close();
+  }
+  else if (check === checkPrerequisites && missingTokens(home).length) {
+    missingTokens(home).forEach(p => log(`- ${p}`));
+    return { ok: false, reason: 'prerequisites' };
+  }
   await fixFolders({ home, ask, log });
   const yes = async q => (await ask(`${q} [y/N]: `)).trim().toLowerCase() === 'y';
   log('選んだフォルダでの指示、変更したファイル名、最後の返答を、このPCに記録します。');
@@ -140,11 +164,12 @@ export async function runSetup({ home = os.homedir(), ask, log = console.log, sy
     && await yes('回答のたびに claude の小さいモデルを1回呼び、発見や決定を整理しますか？（トークンを使います）');
   const usageLog = await yes('読み込み量を記録しますか？（本文は保存しません）');
   if (usageLog && tools.includes('claude-code')) installUsageHook(home, log);
-  const autoSync = await yes('記録を自分のサーバーへ自動で送り、指示の単語で過去の記録を検索しますか？（伏せ字は一部の形式だけです）');
+  // Kept on this PC, nothing is sent anywhere, so there is nothing to agree to.
+  const autoSync = local || await yes('記録を自分のサーバーへ自動で送り、指示の単語で過去の記録を検索しますか？（伏せ字は一部の形式だけです）');
   // Saved off first: a hook firing during the question below must not send anything.
   saveChoices(home, { distill, ...(distill && { claudePath }), usageLog, autoSync: false, ...(searchable.length && { mcpTools: searchable }) });
   const cfg = loadConfig(home);
-  if (autoSync) await sendBacklog({ cfg, yes, log, sync });
+  if (autoSync) await sendBacklog({ cfg, yes: local ? async () => true : yes, log, sync });
   saveChoices(home, { autoSync });
   return { ok: true, tools, autoSync };
 }

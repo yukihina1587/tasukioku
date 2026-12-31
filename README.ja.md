@@ -14,7 +14,7 @@ AI コーディングツール共通の記憶です。ツールやPCをまたい
 - **自動**: フックが各回のやり取りを記録し、次の会話に短い引き継ぎを渡します
 - **記録にトークンを使いません**: 指示、変更したファイル名、最後の返答から作り、AI は呼びません
 - **ツールをまたぐ**: Claude Code、Codex CLI、Antigravity CLI（agy）、Muse Code
-- **自分のサーバー**: 自分の Cloudflare アカウントに置きます。共有のサービスはありません
+- **記録は自分のもの**: このPCの1ファイルに置くか、PC間で共有したい場合は自分の Cloudflare アカウントに置きます。共有のサービスはありません
 
 ![Claude Code での作業を、Antigravity CLI が引き継ぐ例](docs/handoff-demo.svg)
 
@@ -22,11 +22,47 @@ AI コーディングツール共通の記憶です。ツールやPCをまたい
 
 **開発の初期段階です。** Windows では、4つのツールすべてで実際の会話が Cloudflare のサーバーに記録されることを確認しました。macOS と Linux は実際のツールで試していません。変更ファイル名の記録は Claude Code でのみ確認しました。
 
-## 必要なもの
+## すぐ始める（このPCだけ）
 
-Node 22.19 以降（サーバーの設置に使う道具の条件です）、Cloudflare アカウント、上のツールのどれか
+Node 22.16 以降と、上のツールのどれかがあれば使えます。アカウント、サーバー、`npm install` は要りません。
 
-## 1. サーバーを設置する
+```bash
+git clone https://github.com/yukihina1587/tasukioku
+cd tasukioku
+node agent/src/cli.mjs setup   # 最初の質問は Enter
+```
+
+記録するフォルダを入力し、見つかったツールごとに、フックと検索・保存の道具を追加するか答えます。
+
+- **Codex**: `/hooks` で信頼するまで、フックは動きません
+- フックはこのリポジトリから実行するので、取得した場所から移動しないでください
+
+## このPCか Cloudflare か
+
+| | このPC | Cloudflare |
+|---|---|---|
+| 保存先 | `~/.tasukioku/memory.db` | 自分の D1 |
+| アカウント | 不要 | Cloudflare |
+| ツール間の引き継ぎ | できる | できる |
+| PC間の引き継ぎ | できない | できる |
+| 画面 | `node agent/src/cli.mjs ui` | `<URL>/ui` |
+
+このPCに置く場合、ファイルは暗号化されません。PCが壊れると記録も失われます。
+
+あとから切り替えられます。先に件数を表示し、移し元は消しません。
+
+```bash
+node agent/src/cli.mjs switch https://<自分のWorker>.workers.dev
+node agent/src/cli.mjs switch local
+```
+
+記録の番号（`f12` など）は、保存先ごとに異なります。
+
+## Cloudflare を使う
+
+サーバーの設置には Node 22.19 以降が必要です。
+
+### 1. サーバーを設置する
 
 ```bash
 cd worker
@@ -36,34 +72,25 @@ npx wrangler d1 create tasukioku   # 表示された database_id を wrangler.to
 npm run deploy
 ```
 
-## 2. トークンを作って登録する
+### 2. トークンを作って登録する
 
 ```bash
 cd ..
-node agent/src/cli.mjs tokens
+node agent/src/cli.mjs tokens   # すでにあるトークンは変えません
 cd worker
 npx wrangler secret put SYNC_TOKEN   # ~/.tasukioku/sync-token の中身
 npx wrangler secret put MCP_TOKEN    # ~/.tasukioku/mcp-token の中身
 ```
 
-## 3. このPCを設定する
+### 3. 使う
 
-```bash
-cd ..
-node agent/src/cli.mjs setup
-```
-
-サーバーの URL と記録するフォルダを入力し、見つかったツールごとに、フックと検索・保存の道具を追加するか答えます。自動送信は `y` と答えた場合だけ有効になります。
-
-- **Codex**: `/hooks` で信頼するまで、フックは動きません
-- **2台目以降**: 2つのトークンのファイルをコピーしてから `setup` を実行します。フォルダ名は同じにしてください
-- フックはこのリポジトリから実行するので、取得した場所から移動しないでください
+このPCを設定済みなら、`switch <URL>` を実行します。新しいPCなら、2つのトークンのファイルをコピーしてから `setup` を実行し、URL を入力します。フォルダ名は同じにしてください。自動送信は、同意した場合だけ有効になります。
 
 ## AI による整理（任意）
 
 `setup` で `y` と答えると、回答が終わるたびに `claude` を1回呼び（モデルは `haiku`、`distillModel` で変更可）、発見、決定、不具合修正、変更、注意に分類して保存します。トークンを使います。使った量は `stats` で確認できます。ごく短いやり取りは対象外で、1日100回まで（`distillDailyLimit`）です。どのツールで作業しても、`claude` コマンドが必要です。
 
-自動送信が有効なら、指示に関係する過去の記録を最大3件、モデルに案内します。そのために指示の単語を自分のサーバーへ送ります。止めるには `"promptHints": false` を指定します。
+指示に関係する過去の記録を最大3件、モデルに案内します。Cloudflare の場合は自動送信が必要で、指示の単語を自分のサーバーへ送ります。止めるには `"promptHints": false` を指定します。
 
 ## 検索と保存
 
@@ -85,7 +112,7 @@ node agent/src/cli.mjs setup
 
 ![デモ用データを表示した画面](docs/viewer.png)
 
-ブラウザで `<URL>/ui` を開き、`~/.tasukioku/mcp-token` の中身を入力すると、記録の一覧、検索、リポジトリや分類での絞り込み、削除ができます。詳しくは [docs/viewer.ja.md](docs/viewer.ja.md) を見てください。
+Cloudflare の場合はブラウザで `<URL>/ui` を開き、このPCの場合は `node agent/src/cli.mjs ui` を実行します。`~/.tasukioku/mcp-token` の中身を入力すると、記録の一覧、検索、リポジトリや分類での絞り込み、削除ができます。詳しくは [docs/viewer.ja.md](docs/viewer.ja.md) を見てください。
 
 ## claude-mem からの乗り換え
 
@@ -101,11 +128,16 @@ node agent/src/cli.mjs import claude-mem   # データベースが別の場所�
 node agent/src/cli.mjs preview   # 次に送る内容
 node agent/src/cli.mjs sync      # 今すぐ送る
 node agent/src/cli.mjs stats     # 読み込み量と、最後の送信の結果
+node agent/src/cli.mjs snapshot  # 分析用に、記録を1つのファイルにコピー
 ```
+
+コピーを DuckDB で集計する方法は [docs/analytics.ja.md](docs/analytics.ja.md) にあります。
 
 失敗の記録は `~/.tasukioku/alerts.log` にあります。
 
 ## Cloudflare の無料枠
+
+D1 には1日に書き込める行数の上限があります。ふだんの利用では届きませんが、1日に数千件を移したり取り込んだりすると超えることがあります。その間の記録はこのPCに残り、日本時間の午前9時以降に送られます。
 
 ダミーデータで測った処理時間は、クライアントが送る大きさなら1回 9ms 以下、引き継ぎの読み込みと検索は 1〜3ms でした（無料枠は 10ms）。サーバーの上限に近い大きさでは 28ms かかりました。
 

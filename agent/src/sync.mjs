@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { readToken } from './config.mjs';
+import { LOCAL_URL, readToken } from './config.mjs';
 import { mask } from './mask.mjs';
+import { serverFetch } from './server.mjs';
 import { open as openRecorder } from './sources/recorder.mjs';
 
 const MAX_ITEMS = 20;
@@ -170,6 +171,13 @@ async function send(ctx, group, projectId, entries) {
   }
 }
 
+// Where memory is kept may be switched while a sync is running.
+function moved(cfg) {
+  const saved = readJsonFile(path.join(cfg.dir, 'config.json'), null)?.endpoint;
+  if (!saved) return false;
+  return (saved === 'local' ? LOCAL_URL : saved.replace(/\/$/, '')) !== cfg.endpoint;
+}
+
 async function syncGroup(ctx, group, totals) {
   const project = { project_key: group.key, display_name: group.key };
   const { project_id } = await post(ctx.cfg, ctx.token, '/v1/projects/resolve', project, ctx.fetchImpl);
@@ -183,6 +191,8 @@ async function syncGroup(ctx, group, totals) {
       if (result.status === 'rejected') alert(ctx.cfg, `rejected ${group.cursor} #${local}: ${result.reason}`);
     }
     totals.skipped += batch.filter(e => e.reason).length;
+    // Left unmarked, the batch goes to the new place next time.
+    if (moved(ctx.cfg)) return;
     const last = batch.at(-1);
     // Re-read so that a concurrent run does not lose the other cursors.
     writeJson(stateFile(ctx.cfg), { ...readJsonFile(stateFile(ctx.cfg), {}), [group.cursor]: { id: last.localId, at: last.at } });
@@ -212,7 +222,7 @@ export function skipPending(cfg) {
   writeJson(stateFile(cfg), { ...readState(cfg), ...Object.fromEntries(marks) });
 }
 
-async function sendAll(cfg, { fetchImpl = fetch, log = console.log, open } = {}) {
+async function sendAll(cfg, { fetchImpl = serverFetch(cfg), log = console.log, open } = {}) {
   const ctx = { cfg, fetchImpl, token: readToken(cfg, 'sync-token') };
   const totals = { accepted: 0, duplicate: 0, deleted: 0, rejected: 0, skipped: 0 };
   const errors = [];

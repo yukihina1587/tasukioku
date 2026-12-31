@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, readToken } from '../../agent/src/config.mjs';
 import { mask } from '../../agent/src/mask.mjs';
+import { serverFetch } from '../../agent/src/server.mjs';
 import { ADAPTERS } from './adapters.mjs';
 import { GUARD } from './distill.mjs';
 import { relatedHint } from './related.mjs';
@@ -41,7 +42,7 @@ export function findProject(cwd, projects, folders = {}) {
 async function loadContext(cfg, project) {
   const url = new URL(`${cfg.endpoint}/v1/context`);
   url.searchParams.set('project', cfg.projects[project]);
-  const response = await fetch(url, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const response = await serverFetch(cfg)(url, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   const text = response.ok ? await response.text() : '';
   if (!text.startsWith('<tasukioku-context>')) return '';
   if (cfg.usageLog) {
