@@ -171,4 +171,5 @@ test('repository comes from the parent folder, otherwise the project itself', ()
   assert.equal(inferRepo(['src/a.js'], 'github.com/u/app'), 'app');
   assert.equal(inferRepo(['C:/elsewhere/a.js'], 'local:app'), null);
   assert.equal(inferRepo(['C:/w/repos/notes.md'], 'local:repos'), null);
+  assert.equal(inferRepo(['C:/home/u/.claude/projects/C--w-repos/memory/a.md'], 'local:repos'), null);
 });

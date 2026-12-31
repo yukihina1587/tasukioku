@@ -36,7 +36,8 @@ export function inferRepo(files, projectKey) {
   for (const file of files) {
     const parts = String(file).split(/[\\/]+/);
     const lower = parts.map(part => part.toLowerCase());
-    const at = lower.findLastIndex(part => PARENTS.has(part));
+    // .claude/projects holds session data, not repositories.
+    const at = lower.findLastIndex((part, i) => PARENTS.has(part) && lower[i - 1] !== '.claude');
     let repo = null;
     // Needs something below it, or it is just a file in the parent folder itself.
     if (at >= 0 && at + 2 < parts.length) repo = parts[at + 1];
