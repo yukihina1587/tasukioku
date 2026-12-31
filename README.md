@@ -147,7 +147,7 @@ Brings your claude-mem history over: observations become findings, summaries bec
 ```bash
 node agent/src/cli.mjs preview   # what would be sent next
 node agent/src/cli.mjs sync      # send now
-node agent/src/cli.mjs stats     # how much is loaded, and the last send
+node agent/src/cli.mjs stats     # how much is loaded, what agents opened, and the last send
 node agent/src/cli.mjs snapshot  # copy the records to one file for analysis
 node agent/src/cli.mjs rules     # list decisions and cautions; add chosen ones to AGENTS.md
 node agent/src/cli.mjs export --md  # write the records as Markdown
@@ -172,6 +172,8 @@ Only the titles you choose from this project's list are written, inside a marked
 ## Markdown export
 
 `export --md` writes one file per project and month to `~/.tasukioku/export-md` (or `--out <folder>`, which must be empty or an earlier export). Records that look private are left out unless you add `--private`. It uses the sync token.
+
+Open counts are kept on the server that served the records; `switch` does not move them.
 
 ## Cloudflare free plan
 

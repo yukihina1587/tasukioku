@@ -2,6 +2,7 @@
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, PRIVATE_CATEGORIES } from './classify.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
+import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
 
 const PAGE = 50;
@@ -16,7 +17,7 @@ async function stats(db) {
   const [repo, category, kind, type, tool, project] = await Promise.all([
     group('r.repo'), group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
   const pending = (await db.prepare('SELECT COUNT(*) AS n FROM records WHERE deleted = 0 AND category IS NULL').first()).n;
-  return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES };
+  return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES, opened: await openStats(db) };
 }
 
 function filters(query) {
@@ -56,7 +57,7 @@ async function detail(db, ref) {
   const [row] = await getRecords(db, [ref]);
   if (!row) throw new HttpError(404, 'record not found');
   const { title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at } = row;
-  return { ref, title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at, files: JSON.parse(row.files) };
+  return { ref, title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at, files: JSON.parse(row.files), opened: await openCount(db, row.ref) };
 }
 
 // Fills repo and category for records stored before these columns existed, a batch per call.

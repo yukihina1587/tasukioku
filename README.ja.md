@@ -147,7 +147,7 @@ node agent/src/cli.mjs import claude-mem   # データベースが別の場所�
 ```bash
 node agent/src/cli.mjs preview   # 次に送る内容
 node agent/src/cli.mjs sync      # 今すぐ送る
-node agent/src/cli.mjs stats     # 読み込み量と、最後の送信の結果
+node agent/src/cli.mjs stats     # 読み込んだ量、AI が開いた記録、最後の送信
 node agent/src/cli.mjs snapshot  # 分析用に、記録を1つのファイルにコピー
 ```
 
@@ -170,6 +170,8 @@ node <path>/agent/src/cli.mjs rules remove f12
 ## Markdown への書き出し
 
 `export --md` は、プロジェクトと月ごとのファイルを `~/.tasukioku/export-md` に書き出します（`--out <フォルダ>` も指定できます。空か、以前の書き出し先に限ります）。私的らしい記録は、`--private` を付けない限り含めません。同期用のトークンを使います。
+
+開いた回数は、記録を返したサーバーに保存します。`switch` では移りません。
 
 ## Cloudflare の無料枠
 

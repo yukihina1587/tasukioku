@@ -230,3 +230,19 @@ test('old settled cautions stay settled, and many notices do not hide the work',
   assert.ok(context.includes('real work'));
   assert.ok(!context.includes('[caution]') && !context.includes('task-notification'));
 });
+
+test('bodies fetched by an agent are counted, what a person views is not', async () => {
+  const id = await project('local:opens');
+  await send([{ id: 'o1', project_id: id, content_hash: 'h', occurred_at: Date.now(), type: 'decision', title: 'countedword rule' }], []);
+  const [{ ref }] = (await tool('search', { query: 'countedword' })).structuredContent.items;
+  const record = async () => (await call(`/ui/api/record?ref=${ref}`, 'mcp-t')).json();
+  assert.equal((await record()).opened, 0);
+  await tool('get', { refs: [ref] });
+  await tool('get', { refs: [ref] });
+  assert.equal((await record()).opened, 2);
+  const { opened } = await (await call('/ui/api/stats', 'mcp-t')).json();
+  assert.deepEqual(opened.top.find(i => i.ref === ref), { ref, title: 'countedword rule', count: 2 });
+  await tool('delete', { ref });
+  const after = await (await call('/ui/api/stats', 'mcp-t')).json();
+  assert.ok(!after.opened.top.some(i => i.ref === ref));
+});

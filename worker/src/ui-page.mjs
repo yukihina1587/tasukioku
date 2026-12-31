@@ -94,7 +94,7 @@ async function loadList(more) {
 async function open(ref, row) {
   const record = await api('record?ref=' + encodeURIComponent(ref));
   const box = $('detail');
-  const meta = [when(record.occurred_at), record.repo, record.tool, record.device, ref].filter(Boolean).join(' ・ ');
+  const meta = [when(record.occurred_at), record.repo, record.tool, record.device, ref, record.opened && 'AI が開いた回数 ' + record.opened].filter(Boolean).join(' ・ ');
   const parts = [el('h3', record.title), el('div', meta, 'meta'), el('pre', record.body)];
   if (record.files.length) parts.push(el('div', 'ファイル: ' + record.files.join(', '), 'meta'));
   const close = el('button', '閉じる');

@@ -69,7 +69,12 @@ async function main(command, flags) {
   if (command === 'snapshot') return (await import('./snapshot.mjs')).runSnapshot(flags[0]);
   if (command === 'rules') return rules(flags);
   if (command === 'export') return (await import('./export-md.mjs')).runExport((await import('./config.mjs')).loadConfig(), flags);
-  if (command === 'stats') return (await import('./stats.mjs')).runStats();
+  if (command === 'stats') {
+    const stats = await import('./stats.mjs');
+    stats.runStats();
+    const { loadConfig } = await import('./config.mjs');
+    return stats.runOpenStats(loadConfig);
+  }
   const cfg = (await import('./config.mjs')).loadConfig();
   const sync = await import('./sync.mjs');
   if (command === 'preview') return sync.preview(cfg);

@@ -1,4 +1,5 @@
 import { PRIVATE_CATEGORIES } from './classify.mjs';
+import { countOpens } from './opens.mjs';
 import { HttpError, json, readJson } from './http.mjs';
 import { deleteRecord, getRecords, saveMemory, searchRecords, toRef, updateMemory } from './store.mjs';
 
@@ -20,8 +21,11 @@ const TOOLS = {
     description: 'Fetch bodies for refs returned by search.',
     inputSchema: schema({ refs: { type: 'array', items: str } }, ['refs']),
     // Refs are sequential numbers, so a private record is withheld here too.
-    run: async (db, args) => ({ items: (await getRecords(db, args.refs))
-      .filter(row => args.include_private === true || !PRIVATE_CATEGORIES.includes(row.category)).map(full) }),
+    run: async (db, args) => {
+      const rows = (await getRecords(db, args.refs)).filter(row => args.include_private === true || !PRIVATE_CATEGORIES.includes(row.category));
+      await countOpens(db, rows);
+      return { items: rows.map(full) };
+    },
   },
   save: {
     description: 'Save a note. Never include secrets.',

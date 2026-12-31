@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readToken } from './config.mjs';
+import { serverFetch } from './server.mjs';
 
 const DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const TIMEOUT_MS = 10000;
 
 export function summarize(lines, now = Date.now()) {
   const entries = lines.flatMap(line => {
@@ -24,6 +27,21 @@ export function summarize(lines, now = Date.now()) {
     }), { count: 0, input: 0, output: 0, cost: 0 }),
     neverOpened: [...injected].filter(ref => !opened.has(ref)).length,
   };
+}
+
+// Counted on the server across all tools, so it is asked for separately; without an answer it is left out.
+export async function runOpenStats(load, { log = console.log } = {}) {
+  try {
+    const cfg = load();
+    const response = await serverFetch(cfg)(`${cfg.endpoint}/ui/api/stats`, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!response.ok) throw new Error(`server answered ${response.status}`);
+    const { opened } = await response.json();
+    if (!opened) return;
+    log(`AI が本文を開いた記憶（このサーバーでの全期間、全ツール）  ${opened.records}件、のべ ${opened.total}回`);
+    for (const item of opened.top) log(`  ${item.count}回  ${item.ref} ${String(item.title).replace(/[\p{C}\s]+/gu, ' ').slice(0, 60)}`);
+  } catch (error) {
+    log(`開いた回数は表示できません: ${error.message}`);
+  }
 }
 
 export function runStats({ home = os.homedir(), log = console.log } = {}) {
