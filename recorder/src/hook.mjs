@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { distillerFor, loadConfig, readToken } from '../../agent/src/config.mjs';
 import { mask } from '../../agent/src/mask.mjs';
+import { userText } from '../../spec/notice.mjs';
 import { serverFetch } from '../../agent/src/server.mjs';
 import { ADAPTERS } from './adapters.mjs';
 import { GUARD } from './distill.mjs';
@@ -130,8 +131,9 @@ export async function handle({ tool, event, input, home }) {
     else if (turnId && cfg.autoSync) startSync(home);
   } finally { db.close(); }
   // Searching sends words of the prompt to the server, so it needs the same consent as sending.
-  if (clean.type === 'prompt' && clean.text && !denied && cfg.autoSync && cfg.promptHints) {
-    const hint = await promptHint(cfg, project, `${tool}:${clean.session}:${project}`, clean.text);
+  const asked = clean.type === 'prompt' ? userText(clean.text) : '';
+  if (asked && !denied && cfg.autoSync && cfg.promptHints) {
+    const hint = await promptHint(cfg, project, `${tool}:${clean.session}:${project}`, asked);
     if (hint) return adapter.context(hint, event);
   }
   return empty;

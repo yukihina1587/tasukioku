@@ -1,4 +1,6 @@
 // Builds turn records from hook events without calling any model, so recording costs no tokens.
+import { userText } from '../../spec/notice.mjs';
+
 const PROMPT_CHARS = 700;
 const ANSWER_HEAD = 1200;
 const ANSWER_TAIL = 600;
@@ -43,6 +45,8 @@ function apply(db, event, project) {
   // One row per project: a session that changes folders must not carry work across.
   const id = `${event.tool}:${event.session}:${project}`;
   const row = sessionRow(db, id, project);
+  const asked = event.type === 'prompt' ? userText(event.text) : '';
+  if (event.type === 'prompt' && !event.denied && event.text && !asked) return false;
   if (event.type === 'prompt') {
     db.prepare("UPDATE sessions SET prompt = NULL, files = '[]', denied = ? WHERE id = ?").run(event.denied ? 1 : 0, id);
   }
@@ -52,8 +56,8 @@ function apply(db, event, project) {
     return false;
   }
   if (row.denied && event.type !== 'prompt') return false;
-  if (event.type === 'prompt' && event.text) {
-    const prompt = clip(event.text.trim(), PROMPT_CHARS);
+  if (asked) {
+    const prompt = clip(asked, PROMPT_CHARS);
     db.prepare('UPDATE sessions SET prompt = ?, first_prompt = COALESCE(first_prompt, ?) WHERE id = ?').run(prompt, prompt, id);
   }
   if (event.type === 'files' && event.files.length) {

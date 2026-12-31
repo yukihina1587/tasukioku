@@ -205,3 +205,28 @@ test('a caution is not pushed out by later findings, and English private talk is
   assert.equal(categorize('My salary and savings', ''), 'money');
   assert.equal(categorize('syntax tree', 'relationship between nodes'), 'other');
 });
+
+test('a resolved caution and turns made from notices leave the handoff', async () => {
+  const id = await project('local:resolved');
+  const at = Date.now() - 60000;
+  const finding = (n, type, title) => ({ id: 'r' + n, project_id: id, content_hash: 'h', occurred_at: at + n, type, title });
+  await send([finding(1, 'caution', 'tests are not run'), finding(2, 'caution', 'deploy is pending'), finding(3, 'resolved', 'tests are not run')],
+    [{ id: 'rt', project_id: id, content_hash: 'h', occurred_at: at, request: 'real work', next_steps: 'ship' },
+      { id: 'rn', project_id: id, content_hash: 'h', occurred_at: at + 10, request: '<task-notification>done</task-notification>', result: 'noise' }]);
+  const context = await (await call('/v1/context?project=local:resolved', 'mcp-t')).text();
+  assert.ok(context.includes('deploy is pending') && context.includes('real work'));
+  assert.ok(!context.includes('tests are not run') && !context.includes('noise'));
+});
+
+test('old settled cautions stay settled, and many notices do not hide the work', async () => {
+  const id = await project('local:quiet');
+  const old = Date.now() - 20 * 24 * 60 * 60 * 1000;
+  const finding = (n, type) => ({ id: 'q' + n, project_id: id, content_hash: 'h', occurred_at: old + n, type, title: 'the family budget and salary page is broken', files: n === 1 ? ['a/b.mjs'] : [] });
+  await send([finding(1, 'caution'), finding(2, 'resolved')], [{ id: 'qt', project_id: id, content_hash: 'h', occurred_at: old, request: 'real work', next_steps: 'ship' }]);
+  for (let i = 0; i < 2; i += 1) {
+    await send([], Array.from({ length: 12 }, (_, n) => ({ id: `qn${i}-${n}`, project_id: id, content_hash: 'h', occurred_at: old + 100 + i * 12 + n, request: '<task-notification>x</task-notification>' })));
+  }
+  const context = await (await call('/v1/context?project=local:quiet', 'mcp-t')).text();
+  assert.ok(context.includes('real work'));
+  assert.ok(!context.includes('[caution]') && !context.includes('task-notification'));
+});

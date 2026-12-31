@@ -9,11 +9,12 @@ import { findProject, handle } from '../src/hook.mjs';
 import { mask } from '../../agent/src/mask.mjs';
 import { bare } from '../../agent/src/tools.mjs';
 import { nextSteps } from '../src/record.mjs';
-import { openStore } from '../src/store.mjs';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { distill, parseItems } from '../src/distill.mjs';
+import { buildPrompt, distill, parseItems } from '../src/distill.mjs';
+import { record } from '../src/record.mjs';
+import { openStore } from '../src/store.mjs';
 import { relevant, searchWords } from '../src/related.mjs';
 import { collect } from '../../agent/src/sync.mjs';
 import { loadConfig } from '../../agent/src/config.mjs';
@@ -226,4 +227,37 @@ test('common words alone do not bring up a past record', () => {
   assert.deepEqual(refs(['git', '画面']), []);
   assert.deepEqual(refs(['日付', '確認']), ['o3']);
   assert.deepEqual(relevant([{ ref: 'o4', title: 'saveSnapshot を直した' }], ['save', 'snapshot'], { seen: [], session: 'me' }).map(i => i.ref), ['o4']);
+});
+
+test('a turn after a system notice stays under the last real request', () => {
+  const db = openStore(fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-n-')));
+  const put = (type, text) => record(db, { type, text, session: 's', tool: 'claude-code' }, 'p');
+  put('prompt', '画面を作って');
+  put('end', '作りました');
+  put('prompt', '<task-notification><task-id>x</task-id></task-notification>');
+  put('end', 'レビューの指摘を直しました');
+  assert.deepEqual(db.prepare('SELECT request, result FROM turns ORDER BY id').all().map(t => [t.request, t.result]),
+    [['画面を作って', '作りました'], ['画面を作って', 'レビューの指摘を直しました']]);
+  db.close();
+});
+
+test('a settled caution is named by number and recorded without using up the limit', () => {
+  const open = [{ title: 'review is still running' }];
+  const turn = { request: 'r', answer: 'a', files: '[]' };
+  assert.ok(buildPrompt(turn, open).includes('1. review is still running'));
+  assert.ok(!buildPrompt(turn).includes('recorded earlier'));
+  const changes = Array.from({ length: 4 }, (_, i) => ({ type: 'change', title: 'c' + i, body: 'b' }));
+  const items = parseItems(JSON.stringify([...changes, { type: 'resolved', caution: 1 }, { type: 'resolved', caution: 9 }]), open);
+  assert.equal(items.length, 4);
+  assert.deepEqual(items.at(-1), { type: 'resolved', title: 'review is still running', body: 'Resolved in a later turn.' });
+});
+
+test('a request written after a notice block is kept, and settled cautions are not suggested', () => {
+  const db = openStore(fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-b-')));
+  record(db, { type: 'prompt', text: '<system-reminder>note</system-reminder>\nログインを直して', session: 's', tool: 'claude-code' }, 'p');
+  record(db, { type: 'end', text: '直しました', session: 's', tool: 'claude-code' }, 'p');
+  assert.equal(db.prepare('SELECT request FROM turns').get().request, 'ログインを直して');
+  db.close();
+  const items = [{ ref: 'f1', type: 'caution', title: '日付の表示がずれる' }, { ref: 'f2', type: 'resolved', title: '日付の表示がずれる' }];
+  assert.deepEqual(relevant(items, ['日付', '表示'], { seen: [], session: 'me' }), []);
 });

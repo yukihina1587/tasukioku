@@ -108,6 +108,8 @@ If the chosen model cannot be used, the tool's default model is tried once. That
 
 Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it.
 
+**Settled cautions drop out.** When a later turn shows that a caution no longer applies, AI distilling notes it and the handoff stops showing it. Nothing is deleted. The judgement can be wrong. Only the five newest cautions of the last seven days are considered, recorded on the same PC by tools that share the same distiller. With Cloudflare, redeploy the server after updating.
+
 **Private matters stay out.** Records that look like life, money or health talk are left out of the handoff, the suggestions and search. The judgement is by keywords, so it can miss; it is not a protection. Such turns are also not distilled. To include them, set `"includePrivate": true` in `~/.tasukioku/config.json`. With Cloudflare, redeploy the server after updating, or nothing is left out. Records stored by an early version without categories are judged once you open the viewer.
 
 ## Search and save

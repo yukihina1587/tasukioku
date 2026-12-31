@@ -23,7 +23,7 @@ dialog { width:min(800px, 92vw); color:var(--ink); background:var(--card); borde
 const SCRIPT = String.raw`
 const LABELS = { life:'生活相談・人間関係', money:'家計・お金', health:'健康・睡眠', work:'仕事・業務', tech:'個人開発・技術',
   study:'学習・調査', shopping:'買い物・手続き', other:'その他・未判定', turn:'やり取り', finding:'発見など', note:'保存した記憶',
-  discovery:'発見', decision:'決定', bugfix:'不具合修正', change:'変更', caution:'注意', '-':'未判定' };
+  discovery:'発見', decision:'決定', bugfix:'不具合修正', change:'変更', caution:'注意', resolved:'解決', '-':'未判定' };
 const TITLES = { repo:'リポジトリ', category:'内容の分類', kind:'記録の形', type:'種類', tool:'ツール', project:'プロジェクト' };
 let token = '';
 let chosen = {};

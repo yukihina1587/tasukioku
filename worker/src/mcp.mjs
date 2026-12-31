@@ -13,7 +13,7 @@ const full = row => ({ ...headline(row), files: JSON.parse(row.files), body: row
 const TOOLS = {
   search: {
     description: 'Search shared memory. Returns headlines; call get for bodies.',
-    inputSchema: schema({ query: str, project: str, type: { type: 'string', description: 'discovery, decision, bugfix, change or caution' }, limit: { type: 'integer' } }, ['query']),
+    inputSchema: schema({ query: str, project: str, type: { type: 'string', description: 'discovery, decision, bugfix, change, caution or resolved (a caution that no longer applies)' }, limit: { type: 'integer' } }, ['query']),
     run: async (db, args) => ({ items: (await searchRecords(db, args)).map(headline) }),
   },
   get: {

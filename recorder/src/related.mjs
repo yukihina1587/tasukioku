@@ -25,8 +25,11 @@ const headline = item => `- ${item.ref} ${String(item.title).replace(/\s+/g, ' '
 
 // A title has to share two words, at least one of which is not a common one.
 export function relevant(items, words, { seen, session }) {
+  // A settled caution and the record that settles it share a title; neither is worth bringing up.
+  const settled = new Set(items.filter(item => item.type === 'resolved').map(item => item.title));
   return items.filter(item => {
     if (item.session === session || seen.includes(item.ref)) return false;
+    if (item.type === 'resolved' || (item.type === 'caution' && settled.has(item.title))) return false;
     const title = String(item.title);
     const parts = new Set(tokenize(title).toLowerCase().split(' '));
     const has = w => (/^[\x00-\x7f]+$/.test(w) ? parts.has(w) : title.toLowerCase().includes(w));
