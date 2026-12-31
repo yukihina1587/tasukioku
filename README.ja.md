@@ -16,6 +16,8 @@ AI コーディングツール共通の記憶です。ツールやPCをまたい
 - **ツールをまたぐ**: Claude Code、Codex CLI、Antigravity CLI（agy）、Muse Code
 - **記録は自分のもの**: このPCの1ファイルに置くか、PC間で共有したい場合は自分の Cloudflare アカウントに置きます。共有のサービスはありません
 
+![どのツールで作業しても記録され、次の会話に引き継がれる流れ](docs/flow.ja.svg)
+
 ![Claude Code での作業を、Antigravity CLI が引き継ぐ例](docs/handoff-demo.svg)
 
 *デモ用プロジェクトでの実際の指示と返答を、端末の画面の形にしたものです。2つ目のツールには、1回目の内容を何も伝えていません。*

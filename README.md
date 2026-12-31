@@ -16,6 +16,8 @@ Shared memory for your AI coding tools, across tools and PCs, with automatic han
 - **Across tools**: Claude Code, Codex CLI, Antigravity CLI (agy), Muse Code.
 - **Your data stays yours**: keep it in one file on your PC, or in a Cloudflare Worker and D1 database in your own account to share it between PCs. There is no shared service.
 
+![Work recorded from any tool is handed to the next session in any tool](docs/flow.svg)
+
 ![A task done in Claude Code, then picked up in Antigravity CLI](docs/handoff-demo.svg)
 
 *Real prompts and replies from a demo project, drawn as a terminal. The second tool was told nothing about the first session.*
