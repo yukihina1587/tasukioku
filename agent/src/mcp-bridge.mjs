@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// Local stdio MCP server that forwards to the user's Worker, so no tool config has to hold the token.
+import os from 'node:os';
+import { createInterface } from 'node:readline';
+import { loadConfig, readToken } from './config.mjs';
+import { mask } from './mask.mjs';
+
+const TIMEOUT_MS = 15000;
+const flag = process.argv.indexOf('--home');
+const home = flag > 0 ? process.argv[flag + 1] : os.homedir();
+
+function clean(message, cfg) {
+  const args = message.method === 'tools/call' ? message.params?.arguments : null;
+  if (!args) return message;
+  const raw = JSON.stringify(args).toLowerCase();
+  if (cfg.denyTerms.some(term => term && raw.includes(term.toLowerCase()))) throw new Error('blocked: the text contains a word listed in denyTerms');
+  const fix = value => (typeof value === 'string' ? mask(value, cfg.redactTerms) : Array.isArray(value) ? value.map(fix) : value);
+  const safe = Object.fromEntries(Object.entries(args).map(([name, value]) => [name, ['title', 'body', 'tags', 'query'].includes(name) ? fix(value) : value]));
+  return { ...message, params: { ...message.params, arguments: safe } };
+}
+
+async function forward(message) {
+  const cfg = loadConfig(home);
+  const response = await fetch(`${cfg.endpoint}/mcp`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
+    body: JSON.stringify(clean(message, cfg)),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (response.status === 202) return null;
+  if (!response.ok) throw new Error(`server answered ${response.status}`);
+  return response.json();
+}
+
+async function handle(line) {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  try {
+    const reply = await forward(message);
+    if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
+  } catch (error) {
+    if (message.id === undefined) return;
+    process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message } })}\n`);
+  }
+}
+
+createInterface({ input: process.stdin }).on('line', line => { if (line.trim()) handle(line); });

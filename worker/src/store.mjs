@@ -1,0 +1,81 @@
+import { tokenize } from '../../spec/tokenize.mjs';
+import { HttpError, text } from './http.mjs';
+
+export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
+const PREFIX = { finding: 'f', turn: 't', note: 'n' };
+const SELECT = `SELECT r.*, p.key AS project_key FROM records r LEFT JOIN projects p ON p.id = r.project_id`;
+
+export const toRef = row => `${PREFIX[row.kind]}${row.ref}`;
+
+export async function resolveProject(db, key, displayName) {
+  await db.prepare('INSERT INTO projects (key, display_name) VALUES (?, ?) ON CONFLICT(key) DO NOTHING')
+    .bind(key, displayName || key).run();
+  return (await db.prepare('SELECT id FROM projects WHERE key = ?').bind(key).first()).id;
+}
+
+export async function projectId(db, key) {
+  if (!key) return null;
+  const row = await db.prepare('SELECT id FROM projects WHERE key = ?').bind(key).first();
+  if (!row) throw new HttpError(404, 'unknown project');
+  return row.id;
+}
+
+function tagList(tags) {
+  if (!Array.isArray(tags)) return [];
+  return tags.filter(t => typeof t === 'string').slice(0, LIMITS.tags).map(t => t.slice(0, LIMITS.tag));
+}
+
+// A note may come before the first sync of its project, so the project is created here.
+const savedProject = (db, key) => (key ? resolveProject(db, text(key, 'project', LIMITS.key), null) : null);
+
+export async function saveMemory(db, args) {
+  const title = text(args.title, 'title', LIMITS.title, { required: true });
+  const body = text(args.body, 'body', LIMITS.body, { required: true });
+  const row = await db.prepare(`INSERT INTO records (kind, project_id, title, body, tags, occurred_at, tok_title, tok_body)
+    VALUES ('note', ?, ?, ?, ?, ?, ?, ?) RETURNING ref, kind, version`)
+    .bind(await savedProject(db, args.project), title, body, JSON.stringify(tagList(args.tags)), Date.now(), tokenize(title), tokenize(body))
+    .first();
+  return { ref: toRef(row), version: row.version };
+}
+
+export async function getRecords(db, refs) {
+  if (!Array.isArray(refs) || !refs.length || refs.length > 10) throw new HttpError(400, 'refs must list 1 to 10 items');
+  const ids = refs.map(r => Number(/^[ftn](\d+)$/.exec(r)?.[1] ?? 0));
+  const marks = ids.map(() => '?').join(',');
+  const { results } = await db.prepare(`${SELECT} WHERE r.deleted = 0 AND r.ref IN (${marks})`).bind(...ids).all();
+  return results.filter(row => refs.includes(toRef(row)));
+}
+
+export async function updateMemory(db, args) {
+  const [row] = await getRecords(db, [args.ref]);
+  if (!row || row.kind !== 'note') throw new HttpError(404, 'note not found');
+  const title = text(args.title, 'title', LIMITS.title) ?? row.title;
+  const body = text(args.body, 'body', LIMITS.body) ?? row.body;
+  const tags = args.tags ? JSON.stringify(tagList(args.tags)) : row.tags;
+  const result = await db.prepare(`UPDATE records SET title = ?, body = ?, tags = ?, tok_title = ?, tok_body = ?,
+    version = version + 1, occurred_at = ? WHERE ref = ? AND version = ? AND deleted = 0`)
+    .bind(title, body, tags, tokenize(title), tokenize(body), Date.now(), row.ref, args.base_version).run();
+  if (!result.meta.changes) throw new HttpError(409, `version conflict: current version is ${row.version}`);
+  return { ref: args.ref, version: args.base_version + 1 };
+}
+
+export async function deleteRecord(db, ref) {
+  const [row] = await getRecords(db, [ref]);
+  if (!row) throw new HttpError(404, 'record not found');
+  // Keep only the id so a later sync cannot restore the content.
+  await db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
+    tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref).run();
+  return { ref, deleted: true };
+}
+
+export async function searchRecords(db, { query, project, type, limit = 10 }) {
+  const words = tokenize(text(query, 'query', LIMITS.title, { required: true })).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const match = words.map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
+  const id = await projectId(db, project);
+  const size = Math.min(Math.max(Number(limit) || 10, 1), 20);
+  const { results } = await db.prepare(`${SELECT} JOIN records_fts f ON f.rowid = r.ref
+    WHERE records_fts MATCH ? AND r.deleted = 0 AND (? IS NULL OR r.project_id = ?) AND (? IS NULL OR r.type = ?)
+    ORDER BY bm25(records_fts, 3.0, 1.0), r.occurred_at DESC LIMIT ?`).bind(match, id, id, type || null, type || null, size).all();
+  return results;
+}

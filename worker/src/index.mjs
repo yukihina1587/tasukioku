@@ -1,0 +1,39 @@
+import { buildContext } from './context.mjs';
+import { HttpError, json, readJson, requireToken, text } from './http.mjs';
+import { handleMcp } from './mcp.mjs';
+import { LIMITS, resolveProject } from './store.mjs';
+import { syncBatch } from './sync.mjs';
+
+const ROUTES = {
+  'POST /v1/projects/resolve': ['SYNC_TOKEN', async (request, env) => {
+    const body = await readJson(request);
+    const key = text(body.project_key, 'project_key', LIMITS.key, { required: true });
+    return json({ project_id: await resolveProject(env.DB, key, text(body.display_name, 'display_name', LIMITS.key)) });
+  }],
+  'POST /v1/sync/batch': ['SYNC_TOKEN', async (request, env) => json(await syncBatch(env.DB, await readJson(request)))],
+  'GET /v1/context': ['MCP_TOKEN', async (request, env) => {
+    const query = new URL(request.url).searchParams;
+    return new Response(await buildContext(env.DB, { project: query.get('project'), maxChars: query.get('max_chars') }),
+      { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }],
+  'POST /mcp': ['MCP_TOKEN', (request, env) => handleMcp(request, env.DB)],
+};
+
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (request.method === 'GET' && pathname === '/health') return json({ ok: true });
+    const route = ROUTES[`${request.method} ${pathname}`];
+    if (!route) return json({ error: 'not found' }, 404);
+    try {
+      const [secret, handler] = route;
+      await requireToken(request, env[secret]);
+      return await handler(request, env);
+    } catch (error) {
+      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      // Details stay in the Worker log; callers get no internals.
+      console.error(error);
+      return json({ error: 'internal error' }, 500);
+    }
+  },
+};
