@@ -12,7 +12,7 @@ Shared memory for your AI coding tools, across tools and PCs, with automatic han
 
 - **One memory for every tool**: decisions, preferences and pitfalls saved in one tool are found from the others.
 - **Automatic**: hooks record each turn and give the next session a short handoff.
-- **No tokens spent on recording**: the handoff is built from your prompt, the edited file names and the final answer. No model is called.
+- **Light on tokens**: the handoff is built from your prompt, the edited file names and the final answer without calling a model. One small-model call per turn sorts out decisions and pitfalls; turn it off and recording uses no tokens.
 - **Across tools**: Claude Code, Codex CLI, Antigravity CLI (agy), Muse Code.
 - **Your data stays yours**: keep it in one file on your PC, or in a Cloudflare Worker and D1 database in your own account to share it between PCs. There is no shared service.
 
@@ -88,9 +88,23 @@ npx wrangler secret put MCP_TOKEN    # contents of ~/.tasukioku/mcp-token
 
 Already set up on this PC: run `switch <URL>`. New PC: copy the two token files, run `setup` and enter the URL. Keep the same folder name. Automatic sending is on only if you agree.
 
-## Optional AI distilling
+## AI distilling
 
-If you answer `y` in `setup`, each finished turn is passed to one `claude` call (model `haiku`, change with `distillModel`) that stores typed records: discovery, decision, bugfix, change, caution. This uses tokens; `stats` shows how many. Very short turns are skipped and there are at most 100 calls a day (`distillDailyLimit`). The turn is masked before it is sent to the model. It needs the native `claude` executable, whichever tool did the work.
+On by default: press Enter at the question in `setup`, or answer `n` to turn it off. After each finished turn one model call stores typed records: discovery, decision, bugfix, change, caution. Very short turns are skipped and there are at most 100 calls a day (`distillDailyLimit`). The turn is masked before it is sent. `stats` shows the tokens used.
+
+| Installed | Called | Model |
+|---|---|---|
+| `claude` | `claude` for every tool's turns | `haiku`, which follows the newest Haiku (`distillModel`) |
+| Muse Code only | `muse`, off unless you answer `y` (about 22,000 input tokens a call) | Muse's default, or `museModel` |
+| Codex or agy, for their own turns | `codex` / `agy`, off unless you answer `y` | their default, or `codexModel` / `agyModel` (about 7,000 input tokens a call for Codex, 13,000 for agy in our test) |
+
+`setup` also asks for each tool whether its turns are distilled at all. Unless Codex or agy distill their own, their turns go to Anthropic or Meta.
+
+**Distilling with Codex or agy carries a risk.** The text of a turn can contain instructions picked up from a web page or a file. `claude` and Muse are run with no tools. Codex keeps some tools even with the optional features switched off (in two tries it could not read a file). agy is run with rules that deny reading, writing, commands and MCP, which blocked every attempt we made, but its tools are still there. agy also keeps each distilled turn in its own conversation history; it has no option to turn that off.
+
+With `claude` installed you can still choose Codex or agy only: answer `n` to the `claude` question.
+
+If the chosen model cannot be used, the tool's default model is tried once. That, and any failure, is reported at the start of the next session and by `stats`.
 
 Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it.
 

@@ -4,21 +4,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from '../../agent/src/config.mjs';
+import { distillerFor, loadConfig } from '../../agent/src/config.mjs';
 import { mask } from '../../agent/src/mask.mjs';
+import { callModel, GUARD } from './distill-call.mjs';
 import { openStore } from './store.mjs';
 
-export const GUARD = 'TASUKIOKU_DISTILL';
+export { GUARD };
 const TYPES = ['discovery', 'decision', 'bugfix', 'change', 'caution'];
 const MAX_ITEMS = 5;
 const TITLE_CHARS = 120;
 const BODY_CHARS = 700;
 const MIN_TURN_CHARS = 200;
-const CALL_TIMEOUT_MS = 90000;
 const CLI = fileURLToPath(new URL('../../agent/src/cli.mjs', import.meta.url));
-const SYSTEM = 'You extract memory records and answer with a JSON array only.';
 
 const inert = value => String(value ?? '').replace(/</g, '‹').replace(/>/g, '›');
 
@@ -53,55 +52,55 @@ export function parseItems(reply) {
     .map(i => ({ type: i.type, title: i.title.trim().slice(0, TITLE_CHARS), body: String(i.body ?? '').slice(0, BODY_CHARS) }));
 }
 
-// The executable is located once, by absolute PATH entries only, never in the current folder.
-export function findClaude(env = process.env) {
-  const name = process.platform === 'win32' ? 'claude.exe' : 'claude';
-  return String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(dir => path.isAbsolute(dir))
-    .map(dir => path.join(dir, name)).find(file => fs.existsSync(file)) ?? null;
-}
-
-// No tools, settings, hooks or saved session: the call can only return text.
-function callClaude(prompt, cfg) {
-  if (!/^[\w.-]+$/.test(cfg.distillModel)) throw new Error('invalid distillModel');
-  const file = cfg.claudePath || findClaude();
-  if (!file) throw new Error('claude was not found');
-  const cwd = path.join(cfg.dir, 'distill-cwd');
-  fs.mkdirSync(cwd, { recursive: true });
-  const args = ['-p', '--model', cfg.distillModel, '--setting-sources', '', '--strict-mcp-config', '--tools', '',
-    '--no-session-persistence', '--output-format', 'json', '--system-prompt', SYSTEM];
-  const out = JSON.parse(execFileSync(file, args, { input: prompt, cwd, encoding: 'utf8', timeout: CALL_TIMEOUT_MS,
-    env: { ...process.env, [GUARD]: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }));
-  if (out.is_error) throw new Error('claude reported an error');
-  const u = out.usage ?? {};
-  return {
-    reply: out.result,
-    input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
-    output: u.output_tokens ?? 0,
-    cost: out.total_cost_usd ?? 0,
-  };
+// What the next session is told when distilling is not working as set up.
+function writeStatus(cfg, note) {
+  fs.writeFileSync(path.join(cfg.dir, 'distill-status.json'), JSON.stringify({ at: new Date().toISOString(), note }));
 }
 
 function callsToday(cfg) {
   const today = new Date().toDateString();
   try {
     return fs.readFileSync(path.join(cfg.dir, 'usage.jsonl'), 'utf8').split('\n')
-      .filter(line => line.includes('"distill"') && new Date(JSON.parse(line).ts).toDateString() === today).length;
+      .filter(line => line.includes('"attempt"') && new Date(JSON.parse(line).ts).toDateString() === today).length;
   } catch { return 0; }
 }
 
 // Short exchanges such as "yes" are not worth a call.
 const worthDistilling = turn => (turn.files ?? '[]') !== '[]' || turn.request.length + turn.answer.length >= MIN_TURN_CHARS;
 
-export function distill(cfg, turnId, call = callClaude) {
+// The error message repeats the command line, so what the program itself said is logged instead.
+export function failureDetail(error) {
+  if (error instanceof SyntaxError) return 'unreadable reply';
+  const said = String(error.stderr ?? '').trim();
+  if (said) return said.slice(-200);
+  return error.stderr === undefined ? error.message.slice(0, 200) : String(error.code ?? `exit ${error.status}`);
+}
+
+export function distill(cfg, turnId, call = callModel) {
   const db = openStore(cfg.dir);
   try {
     const turn = db.prepare('SELECT * FROM turns WHERE id = ?').get(turnId);
     if (!turn || !worthDistilling(turn) || callsToday(cfg) >= cfg.distillDailyLimit) return 0;
-    const result = call(buildPrompt(turn), cfg);
+    const distillWith = distillerFor(cfg, turn.tool);
+    if (!distillWith) return 0;
+    // Counted before the call, so that failures also count against the daily limit.
+    fs.appendFileSync(path.join(cfg.dir, 'usage.jsonl'), `${JSON.stringify({ ts: Date.now(), type: 'attempt' })}\n`);
+    let result;
+    try { result = call(buildPrompt(turn), { ...cfg, distillWith }); }
+    catch (error) {
+      writeStatus(cfg, 'モデルの呼び出しに失敗しました。詳しくは ~/.tasukioku/alerts.log を見てください。');
+      throw error;
+    }
     fs.appendFileSync(path.join(cfg.dir, 'usage.jsonl'),
       `${JSON.stringify({ ts: Date.now(), type: 'distill', input: result.input, output: result.output, cost: result.cost })}\n`);
     const insert = db.prepare('INSERT INTO findings (session, project, tool, type, title, body, files, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-    const items = parseItems(result.reply);
+    let items;
+    try { items = parseItems(result.reply); }
+    catch (error) {
+      writeStatus(cfg, 'モデルの返答を読み取れませんでした。');
+      throw error;
+    }
+    writeStatus(cfg, result.fellBack ? `指定のモデル ${result.fellBack} を使えなかったため、標準のモデルで整理しました。料金が高くなる場合があります。` : null);
     const clean = value => mask(value, cfg.redactTerms);
     for (const item of items) {
       insert.run(turn.session, turn.project, turn.tool, item.type, clean(item.title), clean(item.body), turn.files, turn.created_at);
@@ -115,7 +114,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const cfg = loadConfig(home);
   try { distill(cfg, Number(turnId)); }
   catch (error) {
-    fs.appendFileSync(path.join(cfg.dir, 'alerts.log'), `${new Date().toISOString()} distill failed: ${error instanceof SyntaxError ? 'unreadable reply' : error.message.slice(0, 200)}\n`);
+    fs.appendFileSync(path.join(cfg.dir, 'alerts.log'), `${new Date().toISOString()} distill failed: ${mask(failureDetail(error), cfg.redactTerms)}\n`);
   }
   // The turn is sent even when distilling failed.
   if (cfg.autoSync) {

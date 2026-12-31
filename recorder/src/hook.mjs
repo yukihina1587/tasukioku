@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, readToken } from '../../agent/src/config.mjs';
+import { distillerFor, loadConfig, readToken } from '../../agent/src/config.mjs';
 import { mask } from '../../agent/src/mask.mjs';
 import { serverFetch } from '../../agent/src/server.mjs';
 import { ADAPTERS } from './adapters.mjs';
@@ -17,6 +17,7 @@ import { openStore } from './store.mjs';
 
 const TIMEOUT_MS = 3000;
 const PAUSE_MS = 5 * 60 * 1000;
+const NOTICE_MS = 3 * 24 * 60 * 60 * 1000;
 const DISTILL = fileURLToPath(new URL('./distill.mjs', import.meta.url));
 const CLI = fileURLToPath(new URL('../../agent/src/cli.mjs', import.meta.url));
 
@@ -54,6 +55,16 @@ async function loadContext(cfg, project) {
 
 // Kept outside the records wrapper: this is an instruction from the user's own setup, not a past record.
 const saveHint = key => `tasukioku: when the user states or confirms a decision, preference or pitfall worth keeping, save it with the tasukioku "save" tool (project ${JSON.stringify(key)}). Search with "search" before asking about past work. Never save secrets.`;
+
+function distillNotice(cfg) {
+  if (!cfg.distill) return '';
+  try {
+    const { at, note } = JSON.parse(fs.readFileSync(path.join(cfg.dir, 'distill-status.json'), 'utf8'));
+    // An old problem with no newer attempt is not worth repeating in every session.
+    if (!note || Date.now() - Date.parse(at) > NOTICE_MS) return '';
+    return `tasukioku: ${at.slice(0, 10)} の記録の整理で問題がありました。${note} このことをユーザーに伝えてください。`;
+  } catch { return ''; }
+}
 
 // Sync runs on its own so the tool does not wait for the network.
 function startSync(home) {
@@ -102,7 +113,7 @@ export async function handle({ tool, event, input, home }) {
     // An unreachable server must not remove the hint.
     const records = await loadContext(cfg, project).catch(() => '');
     const hint = cfg.autoSync && cfg.mcpTools.includes(tool) ? saveHint(cfg.projects[project]) : '';
-    const context = [records, hint].filter(Boolean).join('\n');
+    const context = [records, hint, distillNotice(cfg)].filter(Boolean).join('\n');
     return context ? adapter.context(context, event) : empty;
   }
   // Judged on the raw input: masking and shortening could otherwise hide a denied term.
@@ -114,7 +125,7 @@ export async function handle({ tool, event, input, home }) {
     // Nothing leaves the PC unless the user agreed to automatic sending.
     const turnId = record(db, clean, project);
     // Distilling sends the summary itself when it is done.
-    if (turnId && cfg.distill) startDistill(turnId, home);
+    if (turnId && cfg.distill && distillerFor(cfg, tool)) startDistill(turnId, home);
     else if (turnId && cfg.autoSync) startSync(home);
   } finally { db.close(); }
   // Searching sends words of the prompt to the server, so it needs the same consent as sending.

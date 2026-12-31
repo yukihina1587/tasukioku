@@ -10,7 +10,7 @@ async function setup() {
   const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : null;
   try {
     // Without a terminal every answer is empty, so nothing is sent.
-    const result = await runSetup({ ask: async q => (rl ? rl.question(q) : '') });
+    const result = await runSetup({ interactive: Boolean(rl), ask: async q => (rl ? rl.question(q) : '') });
     if (!result.ok) process.exitCode = 1;
   } finally { rl?.close(); }
 }

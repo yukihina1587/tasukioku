@@ -1,3 +1,5 @@
+import { callModel, parseAgy, parseCodex, parseMuse } from '../src/distill-call.mjs';
+import { distillerFor } from '../../agent/src/config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -166,4 +168,53 @@ test('the hook exits promptly when the server never answers', async () => {
   await new Promise(done => child.on('exit', done));
   server.close();
   assert.ok(Date.now() - started < 5000);
+});
+
+test('a model that cannot be used falls back to the default once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-call-'));
+  const asked = [];
+  const backends = { claude: { model: cfg => cfg.distillModel, call: (p, c, cwd, model) => {
+    asked.push(model);
+    if (model === 'slow') throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+    // The command line in a message can quote the turn, so it must not count.
+    if (model === 'offline') throw Object.assign(new Error('Command failed: model x does not exist'), { stderr: 'network is unreachable' });
+    if (model) throw Object.assign(new Error('Command failed'), { stderr: `model ${model} does not exist` });
+    return { reply: '[]', input: 1, output: 1, cost: 0 };
+  } } };
+  assert.equal(callModel('x', { dir, distillWith: 'claude', distillModel: 'gone' }, backends).fellBack, 'gone');
+  assert.deepEqual(asked, ['gone', null]);
+  for (const bad of ['a b', '--yolo']) assert.throws(() => callModel('x', { dir, distillModel: bad }, backends), /invalid model/);
+  // Anything that is not about the model is not retried.
+  asked.length = 0;
+  assert.throws(() => callModel('x', { dir, distillModel: 'slow' }, backends), /timed out/);
+  assert.throws(() => callModel('x', { dir, distillModel: 'offline' }, backends), /Command failed/);
+  assert.deepEqual(asked, ['slow', 'offline']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the reply and token counts are read from muse events', () => {
+  const lines = [
+    { payload_type: 'run.usage', payload: { models: [{ input_tokens: 5, output_tokens: 2 }] } },
+    { payload_type: 'run.terminal.completed', payload: { text: '[]' } },
+  ].map(e => JSON.stringify(e)).join('\n');
+  assert.deepEqual(parseMuse(lines), { reply: '[]', input: 5, output: 2, cost: 0 });
+  assert.throws(() => parseMuse(''), /did not complete/);
+});
+
+test('codex and agy distill only their own turns, and only when chosen', () => {
+  const cfg = { distillWith: 'claude', distillBy: { codex: 'codex', agy: 'off', muse: 'codex' } };
+  assert.equal(distillerFor(cfg, 'codex'), 'codex');
+  assert.equal(distillerFor(cfg, 'claude-code'), 'claude');
+  assert.equal(distillerFor(cfg, 'agy'), null);
+  assert.equal(distillerFor(cfg, 'muse'), 'claude');
+  assert.equal(distillerFor({ distillWith: 'none', distillBy: {} }, 'codex'), null);
+});
+
+test('replies and token counts are read from codex and agy', () => {
+  const lines = [{ type: 'item.completed', item: { type: 'agent_message', text: '[]' } }, { type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 1 } }]
+    .map(e => JSON.stringify(e)).join('\n');
+  assert.deepEqual(parseCodex(lines), { reply: '[]', input: 3, output: 1, cost: 0 });
+  assert.equal(parseAgy(JSON.stringify({ status: 'SUCCESS', response: '[]', usage: { input_tokens: 2 } })).input, 2);
+  assert.throws(() => parseCodex(''), /did not complete/);
+  assert.throws(() => parseAgy('{"status":"ERROR"}'), /did not complete/);
 });

@@ -174,3 +174,71 @@ test('secrets and denied words inside claude-mem facts are masked and dropped', 
   assert.equal(items[1].reason, 'deny-term');
   assert.ok(!/hunter[23]/.test(items[0].item.body), items[0].item.body);
 });
+
+test('distilling is on by default only for someone at a terminal, and Muse alone stays off', async () => {
+  const fresh = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-d-')), 'h');
+  const work = path.join(path.dirname(fresh), 'Demo');
+  fs.mkdirSync(path.join(fresh, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(fresh, '.tasukioku'), { recursive: true });
+  fs.mkdirSync(work);
+  fs.writeFileSync(path.join(fresh, '.tasukioku', 'config.json'), JSON.stringify({ endpoint: 'https://example.workers.dev', device: 'd', projects: {}, folders: {} }));
+  const read = () => JSON.parse(fs.readFileSync(path.join(fresh, '.tasukioku', 'config.json'), 'utf8'));
+  const run = (interactive, find) => runSetup({ home: fresh, interactive, find, register: () => {}, check: () => [], sync: async () => {}, log: () => {},
+    ask: async q => (/追加しますか/.test(q) ? 'y' : '') });
+  const claude = { claude: () => '/bin/claude', muse: () => null };
+  await run(false, claude);
+  assert.notEqual(read().distill, true);
+  await run(true, claude);
+  assert.equal(read().distill, true);
+  assert.equal(read().autoSync, false);
+  // Running setup again keeps the earlier answer, whether it was yes or no.
+  await run(false, claude);
+  assert.equal(read().distill, true);
+  await runSetup({ home: fresh, interactive: true, find: claude, register: () => {}, check: () => [], sync: async () => {}, log: () => {},
+    ask: async q => (/追加しますか/.test(q) ? 'y' : /haiku/.test(q) ? 'n' : '') });
+  await run(true, claude);
+  assert.equal(read().distill, false);
+  await run(true, { claude: () => null, muse: () => '/bin/muse' });
+  assert.equal(read().distill, false);
+  fs.rmSync(path.dirname(fresh), { recursive: true, force: true });
+});
+
+test('a tool distills its own turns only after an explicit yes', async () => {
+  const fresh = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-o-')), 'h');
+  fs.mkdirSync(path.join(fresh, '.tasukioku'), { recursive: true });
+  const file = path.join(fresh, '.tasukioku', 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ endpoint: 'https://example.workers.dev', device: 'd', projects: {}, folders: {} }));
+  const { chooseDistill } = await import('../src/distill-setup.mjs');
+  const find = { claude: () => '/bin/claude', codex: () => '/bin/codex', agy: () => '/bin/agy' };
+  const run = answers => chooseDistill({ home: fresh, tools: ['codex', 'agy'], interactive: true, log: () => {}, find,
+    ask: async q => answers.find(([re]) => re.test(q))?.[1] ?? '' });
+  const byDefault = await run([]);
+  assert.equal(byDefault.distill, true);
+  assert.deepEqual(byDefault.distillBy, {});
+  const chosen = await run([[/Codex.*自身/, 'y'], [/agy.*会話を整理|Antigravity.*会話を整理/, 'n']]);
+  assert.equal(chosen.distillBy.codex, 'codex');
+  assert.equal(chosen.distillBy.agy, 'off');
+  const only = await chooseDistill({ home: fresh, tools: ['codex'], interactive: true, log: () => {}, find: { ...find, claude: () => null },
+    ask: async q => (/自身/.test(q) ? 'y' : '') });
+  assert.equal(only.distillWith, 'none');
+
+  const saved = extra => fs.writeFileSync(file, JSON.stringify({ endpoint: 'https://example.workers.dev', device: 'd', projects: {}, folders: {}, ...extra }));
+  const ask = (answers, options = {}) => chooseDistill({ home: fresh, tools: ['codex'], interactive: true, log: () => {}, find: { ...find, muse: () => '/bin/muse' },
+    ask: async q => answers.find(([re]) => re.test(q))?.[1] ?? '', ...options });
+  const none = { ...find, claude: () => null, muse: () => null };
+  // A no to muse turns it off.
+  saved({ distill: true, distillWith: 'muse' });
+  assert.equal((await ask([[/muse/, 'n']], { tools: ['muse'], find: { ...none, muse: () => '/bin/muse' } })).distill, false);
+  // Something turned off stays off, even if an old per-tool entry is left.
+  saved({ distill: false, distillBy: { codex: 'codex' } });
+  assert.notEqual((await ask([], { find: none })).distill, true);
+  // Enter does not turn codex-only into sending everything to claude.
+  saved({ distill: true, distillWith: 'none', distillBy: { codex: 'codex' }, codexModel: 'small' });
+  const kept = await ask([]);
+  assert.equal(kept.distillWith, 'none');
+  assert.equal(kept.codexModel, 'small');
+  // Without a terminal, a choice whose program is missing is not lost.
+  saved({ distill: true, distillWith: 'claude' });
+  assert.notEqual((await ask([], { interactive: false, find: { ...none, codex: find.codex } })).distill, false);
+  fs.rmSync(path.dirname(fresh), { recursive: true, force: true });
+});

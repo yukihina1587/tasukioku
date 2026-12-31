@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { configFile, dataDir, isSafeEndpoint, loadConfig } from './config.mjs';
 import { installHook } from './settings.mjs';
 import { preview, runSync, skipPending } from './sync.mjs';
-import { findClaude } from '../../recorder/src/distill.mjs';
+import { chooseDistill } from './distill-setup.mjs';
 import { registerMcp } from './register.mjs';
 import { detectTools, installTool, TOOLS } from './tools.mjs';
 
@@ -134,7 +134,8 @@ async function sendBacklog({ cfg, yes, log, sync }) {
   catch (error) { log(`送信できませんでした。次の機会に再送します: ${error.message}`); }
 }
 
-export async function runSetup({ home = os.homedir(), ask, log = console.log, sync = runSync, check = checkPrerequisites, register = registerMcp }) {
+export async function runSetup({ home = os.homedir(), ask, log = console.log, sync = runSync, check = checkPrerequisites, register = registerMcp,
+  interactive = false, find = {} }) {
   const problems = check({ home });
   if (problems.length) {
     problems.forEach(p => log(`- ${p}`));
@@ -159,15 +160,15 @@ export async function runSetup({ home = os.homedir(), ask, log = console.log, sy
   const yes = async q => (await ask(`${q} [y/N]: `)).trim().toLowerCase() === 'y';
   log('選んだフォルダでの指示、変更したファイル名、最後の返答を、このPCに記録します。');
   const { installed: tools, searchable } = await installTools({ home, yes, log, register });
-  const claudePath = findClaude();
-  const distill = tools.length > 0 && Boolean(claudePath)
-    && await yes('回答のたびに claude の小さいモデルを1回呼び、発見や決定を整理しますか？（トークンを使います）');
+  const distilling = await chooseDistill({ home, tools, ask, log, interactive, find });
   const usageLog = await yes('読み込み量を記録しますか？（本文は保存しません）');
   if (usageLog && tools.includes('claude-code')) installUsageHook(home, log);
   // Kept on this PC, nothing is sent anywhere, so there is nothing to agree to.
   const autoSync = local || await yes('記録を自分のサーバーへ自動で送り、指示の単語で過去の記録を検索しますか？（伏せ字は一部の形式だけです）');
   // Saved off first: a hook firing during the question below must not send anything.
-  saveChoices(home, { distill, ...(distill && { claudePath }), usageLog, autoSync: false, ...(searchable.length && { mcpTools: searchable }) });
+  saveChoices(home, { ...distilling, usageLog, autoSync: false, ...(searchable.length && { mcpTools: searchable }) });
+  // A notice about the earlier settings no longer applies.
+  fs.rmSync(path.join(dataDir(home), 'distill-status.json'), { force: true });
   const cfg = loadConfig(home);
   if (autoSync) await sendBacklog({ cfg, yes: local ? async () => true : yes, log, sync });
   saveChoices(home, { autoSync });

@@ -37,6 +37,13 @@ export function runStats({ home = os.homedir(), log = console.log } = {}) {
   const status = path.join(home, '.tasukioku', 'sync-status.json');
   const runs = s.distill;
   if (runs.count) log(`AI整理  ${runs.count}回  入力 ${runs.input}トークン  出力 ${runs.output}トークン  参考価格 $${runs.cost.toFixed(4)}`);
+  const distillStatus = path.join(home, '.tasukioku', 'distill-status.json');
+  const configPath = path.join(home, '.tasukioku', 'config.json');
+  const distilling = fs.existsSync(configPath) && JSON.parse(fs.readFileSync(configPath, 'utf8')).distill === true;
+  if (distilling && fs.existsSync(distillStatus)) {
+    const { at, note } = JSON.parse(fs.readFileSync(distillStatus, 'utf8'));
+    if (note) log(`AI整理の注意  ${at} ${note}`);
+  }
   if (fs.existsSync(status)) {
     const { at, ok, error } = JSON.parse(fs.readFileSync(status, 'utf8'));
     log(`最後の送信  ${at} ${ok ? '成功' : `失敗: ${error}`}`);
