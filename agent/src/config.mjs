@@ -47,6 +47,7 @@ export function loadConfig(home = os.homedir()) {
     musePath: raw.musePath || null,
     museModel: raw.museModel || null,
     promptHints: raw.promptHints !== false,
+    includePrivate: raw.includePrivate === true,
     denyTerms: raw.denyTerms || [],
     redactTerms: raw.redactTerms || [],
     autoSync: raw.autoSync === true,

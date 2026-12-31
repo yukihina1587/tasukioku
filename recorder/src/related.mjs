@@ -9,6 +9,12 @@ const MAX_WORDS = 12;
 const LIMIT = 3;
 const CANDIDATES = 15;
 
+// Words that appear in almost any title say nothing about what a prompt is about.
+const COMMON = new Set(('確認 実装 修正 追加 作成 変更 対応 設定 方法 改善 問題 結果 内容 必要 完了 実行 使用 表示 記録 ファイル コード テスト して した する ください お願い これ それ どう なに '
+  + 'the and for with this that from please add fix use make file code test how what can you').split(' '));
+
+// English is compared word by word, so git does not match github while saveSnapshot still splits.
+
 export function searchWords(prompt) {
   // Particles and single characters match almost everything.
   const words = tokenize(prompt).split(' ').filter(w => w.length > 1 && !/^[ぁ-ん]+$/.test(w));
@@ -17,10 +23,16 @@ export function searchWords(prompt) {
 
 const headline = item => `- ${item.ref} ${String(item.title).replace(/\s+/g, ' ').replace(/</g, '‹').replace(/>/g, '›').slice(0, 120)}`;
 
-// One common word matches too much, so a title has to share at least two of the words.
+// A title has to share two words, at least one of which is not a common one.
 export function relevant(items, words, { seen, session }) {
-  return items.filter(item => item.session !== session && !seen.includes(item.ref)
-    && words.filter(w => String(item.title).toLowerCase().includes(w.toLowerCase())).length >= 2).slice(0, LIMIT);
+  return items.filter(item => {
+    if (item.session === session || seen.includes(item.ref)) return false;
+    const title = String(item.title);
+    const parts = new Set(tokenize(title).toLowerCase().split(' '));
+    const has = w => (/^[\x00-\x7f]+$/.test(w) ? parts.has(w) : title.toLowerCase().includes(w));
+    const shared = words.map(w => w.toLowerCase()).filter(has);
+    return shared.length >= 2 && shared.some(w => !COMMON.has(w));
+  }).slice(0, LIMIT);
 }
 
 export async function relatedHint(cfg, key, prompt, shown) {
@@ -30,7 +42,7 @@ export async function relatedHint(cfg, key, prompt, shown) {
   const response = await serverFetch(cfg)(`${cfg.endpoint}/mcp`, {
     method: 'POST',
     headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query, project: key, limit: CANDIDATES } } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search', arguments: { query, project: key, limit: CANDIDATES, ...(cfg.includePrivate && { include_private: true }) } } }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`server answered ${response.status}`);

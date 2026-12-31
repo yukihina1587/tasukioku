@@ -17,7 +17,7 @@ async function call(cfg, pathname, body) {
   if (response.status === 404) throw new Error('サーバーが古いままです。worker フォルダで npm run deploy を実行してください。');
   if (response.status === 401) throw new Error('sync-token がサーバーの SYNC_TOKEN と一致しません。');
   // Nothing is lost by stopping here: the settings change only after a complete copy.
-  if (response.status >= 500) throw new Error('サーバーがエラーを返しました。無料プランの1日の書き込み上限の可能性があります（日本時間の午前9時に戻ります）。あとで同じコマンドを実行すると続きから進みます。');
+  if (response.status === 429 || response.status >= 500) throw new Error('サーバーがエラーを返しました。無料プランの1日の書き込み上限の可能性があります（日本時間の午前9時に戻ります）。あとで同じコマンドを実行すると続きから進みます。');
   if (!response.ok) throw new Error(`${pathname.split('?')[0]} failed (${response.status})`);
   return response.json();
 }

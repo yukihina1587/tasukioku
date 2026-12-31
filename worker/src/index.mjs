@@ -7,6 +7,13 @@ import { exportRecords, importRecords } from './transfer.mjs';
 import { uiPage } from './ui-page.mjs';
 import { UI_ROUTES } from './ui.mjs';
 
+// Only the daily allowance: other limits (CPU, memory, size) can be passed by sending less at once,
+// which the client does on a 500.
+const isDatabaseLimit = error => {
+  const message = String(error?.message);
+  return /D1|SQLITE/i.test(message) && /daily/i.test(message) && /limit|quota/i.test(message);
+};
+
 const ROUTES = {
   'POST /v1/projects/resolve': ['SYNC_TOKEN', async (request, env) => {
     const body = await readJson(request);
@@ -18,7 +25,7 @@ const ROUTES = {
   'POST /v1/import': ['SYNC_TOKEN', async (request, env) => json(await importRecords(env.DB, await readJson(request)))],
   'GET /v1/context': ['MCP_TOKEN', async (request, env) => {
     const query = new URL(request.url).searchParams;
-    return new Response(await buildContext(env.DB, { project: query.get('project'), maxChars: query.get('max_chars') }),
+    return new Response(await buildContext(env.DB, { project: query.get('project'), maxChars: query.get('max_chars'), includePrivate: query.get('private') === '1' }),
       { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   }],
   'POST /mcp': ['MCP_TOKEN', (request, env) => handleMcp(request, env.DB)],
@@ -41,6 +48,8 @@ export default {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
       // Details stay in the Worker log; callers get no internals.
       console.error(error);
+      // The one failure the user can act on: the database's own limit, such as the free plan's daily writes.
+      if (isDatabaseLimit(error)) return json({ error: 'database limit reached (free plan limits reset at 00:00 UTC)' }, 429);
       return json({ error: 'internal error' }, 500);
     }
   },

@@ -1,6 +1,10 @@
 // Keyword classification for the viewer. No model is called, so these are estimates.
 export const PRIVATE_CATEGORIES = ['life', 'money', 'health'];
 
+// Private records stay out of handoffs, hints and search unless the user's setup asks for them.
+// Rows not classified yet are kept. The names are constants, so they are written into the SQL.
+export const notPrivate = column => `(${column} IS NULL OR ${column} NOT IN (${PRIVATE_CATEGORIES.map(name => `'${name}'`).join(', ')}))`;
+
 const WORDS = {
   life: ['恋愛', '交際', '夫婦', '家族', '友人', '人間関係', '悩み', '相談相手', '不安', '喧嘩', 'けんか', '結婚', '離婚'],
   money: ['家計', '給料', '給与', '年収', '貯金', '投資', '税金', '確定申告', 'ローン', '保険料', '支出', '収入'],
@@ -13,11 +17,19 @@ const TECH = /\b(git|github|npm|api|sql|worker|deploy|build|test|bug|readme|cli|
 // One passing word is not enough to call something private.
 const PRIVATE_HITS = 2;
 
+// English is matched as whole words, so that tax is not found in syntax.
+const ENGLISH = {
+  life: /\b(girlfriend|boyfriend|marriage|divorce|family|friend|relationship|wedding|quarrel|anxious)\b/g,
+  money: /\b(salary|income|savings|mortgage|loan|debt|taxes|rent|insurance|budget)\b/g,
+  health: /\b(sleep|hospital|doctor|medication|symptom|diagnosis|headache|depression|therapy|illness)\b/g,
+};
+
 const count = (text, words) => words.reduce((n, word) => n + (text.includes(word) ? 1 : 0), 0);
+const countEnglish = (text, pattern) => (pattern ? new Set(text.toLowerCase().match(pattern)).size : 0);
 
 export function categorize(title, body, files = []) {
   const text = `${title}\n${body}`;
-  const scores = Object.entries(WORDS).map(([name, words]) => [name, count(text, words)]).sort((a, b) => b[1] - a[1]);
+  const scores = Object.entries(WORDS).map(([name, words]) => [name, count(text, words) + countEnglish(text, ENGLISH[name])]).sort((a, b) => b[1] - a[1]);
   const [name, score] = scores[0];
   // Work on files is development, whatever words it mentions.
   if (files.length || TECH.test(text)) return 'tech';

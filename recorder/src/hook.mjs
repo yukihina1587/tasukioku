@@ -43,6 +43,7 @@ export function findProject(cwd, projects, folders = {}) {
 async function loadContext(cfg, project) {
   const url = new URL(`${cfg.endpoint}/v1/context`);
   url.searchParams.set('project', cfg.projects[project]);
+  if (cfg.includePrivate) url.searchParams.set('private', '1');
   const response = await serverFetch(cfg)(url, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   const text = response.ok ? await response.text() : '';
   if (!text.startsWith('<tasukioku-context>')) return '';

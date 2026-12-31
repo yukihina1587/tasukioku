@@ -11,6 +11,12 @@ const flag = process.argv.indexOf('--home');
 const home = flag > 0 ? process.argv[flag + 1] : os.homedir();
 
 function clean(message, cfg) {
+  // Private records are searched only when the user's own setup says so.
+  if (message.method === 'tools/call' && message.params?.arguments) {
+    const { include_private: _, ...args } = message.params.arguments;
+    const added = ['search', 'get'].includes(message.params.name) && cfg.includePrivate ? { include_private: true } : {};
+    message = { ...message, params: { ...message.params, arguments: { ...args, ...added } } };
+  }
   const args = message.method === 'tools/call' ? message.params?.arguments : null;
   if (!args) return message;
   const raw = JSON.stringify(args).toLowerCase();
@@ -29,7 +35,10 @@ async function forward(message) {
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (response.status === 202) return null;
-  if (!response.ok) throw new Error(`server answered ${response.status}`);
+  if (!response.ok) {
+    const reason = await response.json().then(body => String(body.error ?? '').slice(0, 120), () => '');
+    throw new Error(`server answered ${response.status}${reason ? `: ${reason}` : ''}`);
+  }
   return response.json();
 }
 

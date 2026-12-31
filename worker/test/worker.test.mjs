@@ -173,3 +173,35 @@ test('repository comes from the parent folder, otherwise the project itself', ()
   assert.equal(inferRepo(['C:/w/repos/notes.md'], 'local:repos'), null);
   assert.equal(inferRepo(['C:/home/u/.claude/projects/C--w-repos/memory/a.md'], 'local:repos'), null);
 });
+
+test('private records stay out of the handoff and search unless asked for', async () => {
+  const id = await project('local:private');
+  await send([], [
+    { id: 'p1', project_id: id, content_hash: 'h', occurred_at: Date.now() - 2000, request: '画面を直す', result: '直した', next_steps: '色を確認する', files: ['C:/a/b/c/ui.mjs'] },
+    { id: 'p2', project_id: id, content_hash: 'h', occurred_at: Date.now() - 1000, request: '家計と貯金の相談', result: '支出を見直した' },
+  ]);
+  const read = async query => (await call(`/v1/context?project=local:private${query}`, 'mcp-t')).text();
+  const context = await read('');
+  assert.ok(!context.includes('貯金') && context.includes('Files: b/c/ui.mjs'));
+  assert.ok(context.indexOf('Next:') < context.indexOf('Request:'), 'open work comes first');
+  assert.ok(context.length <= 1500);
+  assert.ok((await read('&private=1')).includes('貯金'));
+  const search = async extra => (await tool('search', { query: '貯金', project: 'local:private', ...extra })).structuredContent.items.length;
+  assert.equal(await search({}), 0);
+  assert.equal(await search({ include_private: true }), 1);
+  const [{ ref }] = (await tool('search', { query: '貯金', project: 'local:private', include_private: true })).structuredContent.items;
+  assert.equal((await tool('get', { refs: [ref] })).structuredContent.items.length, 0);
+});
+
+test('a caution is not pushed out by later findings, and English private talk is recognized', async () => {
+  const id = await project('local:cautions');
+  const at = Date.now() - 60000;
+  const finding = (n, type, title) => ({ id: 'c' + n, project_id: id, content_hash: 'h', occurred_at: at + n, type, title });
+  await send([finding(0, 'caution', 'review is still running')], [{ id: 'ct', project_id: id, content_hash: 'h', occurred_at: at, request: 'fix', next_steps: 'ship' }]);
+  for (let i = 0; i < 2; i += 1) await send(Array.from({ length: 12 }, (_, n) => finding(1 + i * 12 + n, 'change', `change ${i}-${n}`)), []);
+  const context = await (await call('/v1/context?project=local:cautions', 'mcp-t')).text();
+  assert.ok(context.includes('review is still running'));
+  const { categorize } = await import('../src/classify.mjs');
+  assert.equal(categorize('My salary and savings', ''), 'money');
+  assert.equal(categorize('syntax tree', 'relationship between nodes'), 'other');
+});

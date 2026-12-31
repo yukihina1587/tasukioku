@@ -32,7 +32,10 @@ A batch holds at most 20 items and 48000 characters of body text; a request is a
 - `POST /v1/projects/resolve` `{project_key, display_name?}` -> `{project_id}`
 - `POST /v1/sync/batch` `{source, device, findings: [], turns: []}` -> `{results: [{id, status, reason?}]}`.
   `status` is `accepted`, `duplicate`, `deleted` or `rejected`.
-- `GET /v1/context?project=<key>&max_chars=<n>` -> plain text: the latest handoff of the project, then headlines.
+- `GET /v1/context?project=<key>&max_chars=<n>[&private=1]` -> plain text: the latest handoff of the project, then headlines.
+  Records categorized life, money or health are left out unless `private=1`; the MCP tools `search` and `get` take
+  `include_private`, which the bridge adds from the user's config.
+- A request stopped by the database's daily allowance answers 429 with `{error}`.
 - `POST /mcp` JSON-RPC 2.0: `search`, `get`, `save`, `update`, `delete`, `projects`.
 
 Deleting clears the text, tags, hash, source, device name, type, session, tool and files. The id, kind, project and time stay, so a later sync

@@ -108,6 +108,8 @@ If the chosen model cannot be used, the tool's default model is tried once. That
 
 Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it.
 
+**Private matters stay out.** Records that look like life, money or health talk are left out of the handoff, the suggestions and search. The judgement is by keywords, so it can miss; it is not a protection. Such turns are also not distilled. To include them, set `"includePrivate": true` in `~/.tasukioku/config.json`. With Cloudflare, redeploy the server after updating, or nothing is left out. Records stored by an early version without categories are judged once you open the viewer.
+
 ## Search and save
 
 `setup` registers the `tasukioku` MCP server in each tool with that tool's own `mcp add` command. It runs locally and reads the token from its file, so no tool config holds the token.

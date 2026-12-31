@@ -152,7 +152,11 @@ async function post(cfg, token, pathname, body, fetchImpl) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!response.ok) throw Object.assign(new Error(`${pathname} failed (${response.status})`), { status: response.status });
+  if (!response.ok) {
+    // The server's reason is a short fixed message; it is cut in case something else answered.
+    const reason = await response.json().then(body => String(body.error ?? '').slice(0, 120), () => '');
+    throw Object.assign(new Error(`${pathname} failed (${response.status}${reason ? `: ${reason}` : ''})`), { status: response.status });
+  }
   return response.json();
 }
 

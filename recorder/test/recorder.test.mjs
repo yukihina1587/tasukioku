@@ -218,3 +218,12 @@ test('replies and token counts are read from codex and agy', () => {
   assert.throws(() => parseCodex(''), /did not complete/);
   assert.throws(() => parseAgy('{"status":"ERROR"}'), /did not complete/);
 });
+
+test('common words alone do not bring up a past record', () => {
+  const items = [{ ref: 'o1', title: '設定の確認をした' }, { ref: 'o2', title: 'github の画面の確認' }, { ref: 'o3', title: '日付の表示を確認した' }];
+  const refs = words => relevant(items, words, { seen: [], session: 'me' }).map(i => i.ref);
+  assert.deepEqual(refs(['設定', '確認']), []);
+  assert.deepEqual(refs(['git', '画面']), []);
+  assert.deepEqual(refs(['日付', '確認']), ['o3']);
+  assert.deepEqual(relevant([{ ref: 'o4', title: 'saveSnapshot を直した' }], ['save', 'snapshot'], { seen: [], session: 'me' }).map(i => i.ref), ['o4']);
+});

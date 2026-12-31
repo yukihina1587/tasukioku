@@ -1,5 +1,5 @@
 import { tokenize } from '../../spec/tokenize.mjs';
-import { categorize } from './classify.mjs';
+import { categorize, notPrivate } from './classify.mjs';
 import { HttpError, text } from './http.mjs';
 
 export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
@@ -69,7 +69,7 @@ export async function deleteRecord(db, ref) {
   return { ref, deleted: true };
 }
 
-export async function searchRecords(db, { query, project, type, limit = 10 }) {
+export async function searchRecords(db, { query, project, type, limit = 10, include_private: includePrivate }) {
   const words = tokenize(text(query, 'query', LIMITS.title, { required: true })).split(' ').filter(Boolean);
   if (!words.length) return [];
   const match = words.map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
@@ -77,6 +77,7 @@ export async function searchRecords(db, { query, project, type, limit = 10 }) {
   const size = Math.min(Math.max(Number(limit) || 10, 1), 20);
   const { results } = await db.prepare(`${SELECT} JOIN records_fts f ON f.rowid = r.ref
     WHERE records_fts MATCH ? AND r.deleted = 0 AND (? IS NULL OR r.project_id = ?) AND (? IS NULL OR r.type = ?)
+      ${includePrivate === true ? '' : `AND ${notPrivate('r.category')}`}
     ORDER BY bm25(records_fts, 3.0, 1.0), r.occurred_at DESC LIMIT ?`).bind(match, id, id, type || null, type || null, size).all();
   return results;
 }
