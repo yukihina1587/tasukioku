@@ -11,6 +11,10 @@ AI コーディングツール共通の記憶です。ツールやPCをまたい
 - **ツールをまたぐ**: Claude Code、Codex CLI、Antigravity CLI（agy）、Muse Code
 - **自分のサーバー**: 自分の Cloudflare アカウントに置きます。共有のサービスはありません
 
+![Claude Code での作業を、Antigravity CLI が引き継ぐ例](docs/handoff-demo.svg)
+
+*デモ用プロジェクトでの実際の指示と返答を、端末の画面の形にしたものです。2つ目のツールには、1回目の内容を何も伝えていません。*
+
 **開発の初期段階です。** Windows では、4つのツールすべてで実際の会話が Cloudflare のサーバーに記録されることを確認しました。macOS と Linux は実際のツールで試していません。変更ファイル名の記録は Claude Code でのみ確認しました。
 
 ## 必要なもの

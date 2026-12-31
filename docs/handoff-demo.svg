@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="450" viewBox="0 0 880 450" font-family="ui-monospace, Consolas, Menlo, monospace" font-size="14">
+<rect x="0" y="0" width="880" height="238" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text x="20" y="27" fill="#e6edf3" font-weight="bold">1. Claude Code</text>
+<text x="20" y="56" fill="#8b949e">&gt; Add a due date to todo items: create todo.js with a createTodo(title, dueDate) function.</text>
+<text x="20" y="77" fill="#8b949e">We decided dates are stored as ISO strings. Keep your reply to 3 short lines and end with a</text>
+<text x="20" y="98" fill="#8b949e">line starting "Next steps:" (sorting by due date is not done yet).</text>
+<text x="20" y="127" fill="#7ee787">Created todo.js with createTodo(title, dueDate), which stores dueDate as an ISO string and</text>
+<text x="20" y="148" fill="#7ee787">throws on invalid dates.</text>
+<text x="20" y="169" fill="#7ee787">I did not run it: the Node smoke test was blocked by a permission prompt, so the code is</text>
+<text x="20" y="190" fill="#7ee787">checked by reading only.</text>
+<text x="20" y="211" fill="#7ee787">Next steps: sorting by due date is not done yet; run a quick Node check if you approve it.</text>
+<rect x="0" y="254" width="880" height="196" rx="10" fill="#0d1117" stroke="#30363d"/>
+<text x="20" y="281" fill="#e6edf3" font-weight="bold">2. Antigravity CLI: a new session in a different tool</text>
+<text x="20" y="310" fill="#8b949e">&gt; What did I do last time, what did we decide, and what is next? Answer in at most 4 short</text>
+<text x="20" y="331" fill="#8b949e">lines, using only the context you were given. Do not use any tools.</text>
+<text x="20" y="360" fill="#7ee787">Last time: Created todo.js with createTodo(title, dueDate) (throws on invalid dates);</text>
+<text x="20" y="381" fill="#7ee787">checked by reading only because the Node smoke test was blocked by a permission prompt.</text>
+<text x="20" y="402" fill="#7ee787">Decision: Store due dates as ISO strings.</text>
+<text x="20" y="423" fill="#7ee787">Next: Sorting by due date is not done yet; run a quick Node check if you approve it.</text>
+</svg>

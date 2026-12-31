@@ -11,6 +11,10 @@ Shared memory for your AI coding tools, across tools and PCs, with automatic han
 - **Across tools**: Claude Code, Codex CLI, Antigravity CLI (agy), Muse Code.
 - **Your own server**: a Cloudflare Worker and D1 database in your account. There is no shared service.
 
+![A task done in Claude Code, then picked up in Antigravity CLI](docs/handoff-demo.svg)
+
+*Real prompts and replies from a demo project, drawn as a terminal. The second tool was told nothing about the first session.*
+
 **Status: early.** On Windows, all four tools have recorded real conversations to a Cloudflare server. macOS and Linux have not been tried with the real tools. Recording of edited file names was confirmed with Claude Code only.
 
 ## Requirements
