@@ -88,6 +88,15 @@ npx wrangler secret put MCP_TOKEN    # contents of ~/.tasukioku/mcp-token
 
 Already set up on this PC: run `switch <URL>`. New PC: copy the two token files, run `setup` and enter the URL. Keep the same folder name. Automatic sending is on only if you agree.
 
+If secrets must not sit in files on a PC, name a command that prints each token instead. Put it in `~/.tasukioku/config.json` before running `setup` with the URL, and skip copying the token files. A token file, when present, wins over the command.
+
+```json
+"tokenCommands": {
+  "sync-token": "op read op://vault/tasukioku/sync-token",
+  "mcp-token": "op read op://vault/tasukioku/mcp-token"
+}
+```
+
 ## AI distilling
 
 On by default: press Enter at the question in `setup`, or answer `n` to turn it off. After each finished turn one model call stores typed records: discovery, decision, bugfix, change, caution. Very short turns are skipped and there are at most 100 calls a day (`distillDailyLimit`). The turn is masked before it is sent. `stats` shows the tokens used.
