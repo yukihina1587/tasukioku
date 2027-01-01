@@ -36,7 +36,10 @@ A batch holds at most 20 items and 48000 characters of body text; a request is a
   Records categorized life, money or health are left out unless `private=1`; the MCP tools `search` and `get` take
   `include_private`, which the bridge adds from the user's config.
 - A request stopped by the database's daily allowance answers 429 with `{error}`.
-- `POST /mcp` JSON-RPC 2.0: `search`, `get`, `save`, `update`, `delete`, `projects`.
+- `POST /mcp` JSON-RPC 2.0: `search`, `get`, `save`, `update`, `delete`, `projects`, `log`.
+- `log` `{project, request, result, next_steps?, files?, tool?}` -> `{ref, status}` (`recorded`, `duplicate` or `deleted`) stores a turn
+  for apps without hooks. Secrets are masked and long text is cut on the server (over 8000 characters is
+  rejected). The project must already exist. `save` and `update` are masked there too. The local bridge hides this tool.
 
 Deleting clears the text, tags, hash, source, device name, type, session, tool and files. The id, kind, project and time stay, so a later sync
 cannot bring the record back. The database's own history (D1 Time Travel) may still hold old text for a while.

@@ -135,6 +135,10 @@ At the start of a session the model is told to save decisions, preferences and p
 
 The tool may ask you to approve these calls. `codex exec` (non-interactive) cancels them. Saving without being asked was checked with Claude Code only.
 
+### Apps without hooks
+
+An app that can only connect to a remote MCP server (an assistant on a phone, for example) can use `https://<your worker>/mcp` with the header `Authorization: Bearer <mcp-token>`. It gets one more tool, `log`, which records an exchange so that other tools can continue from it. The tool asks the model to call it by itself, so a turn can be missed, and each call costs a few output tokens. Secrets are masked and private topics are set aside on the server; `denyTerms` and `redactTerms` from a PC do not apply. `mcp-token` can also delete records, so give it only to apps you trust.
+
 ## What is recorded and sent
 
 - Only the folders you chose (and their subfolders)

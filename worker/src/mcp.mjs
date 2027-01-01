@@ -1,4 +1,5 @@
 import { PRIVATE_CATEGORIES } from './classify.mjs';
+import { logTurn } from './log.mjs';
 import { countOpens } from './opens.mjs';
 import { HttpError, json, readJson } from './http.mjs';
 import { deleteRecord, getRecords, saveMemory, searchRecords, toRef, updateMemory } from './store.mjs';
@@ -31,6 +32,13 @@ const TOOLS = {
     description: 'Save a note. Never include secrets.',
     inputSchema: schema({ title: str, body: str, project: str, tags }, ['title', 'body']),
     run: saveMemory,
+  },
+  // For apps without hooks. The local bridge hides it, as hooks already record those tools.
+  log: {
+    description: 'Record one finished exchange so that other tools can continue from it. Call it by yourself, once, right after you finish a request that did work or settled something; skip greetings and small talk. Give short summaries, never secrets or passwords.',
+    inputSchema: schema({ project: { type: 'string', description: 'a key exactly as the projects tool lists it' }, request: { type: 'string', description: 'what the user asked' }, result: { type: 'string', description: 'what was done or decided' },
+      next_steps: str, files: { type: 'array', items: str, description: 'source files you changed, not attachments' }, tool: { type: 'string', description: 'name of the app you run in' } }, ['project', 'request', 'result']),
+    run: logTurn,
   },
   update: {
     description: 'Update a note. Pass the version from get as base_version.',

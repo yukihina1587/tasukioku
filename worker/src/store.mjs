@@ -1,3 +1,4 @@
+import { maskPatterns } from '../../spec/mask.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, notPrivate } from './classify.mjs';
 import { HttpError, text } from './http.mjs';
@@ -23,15 +24,16 @@ export async function projectId(db, key) {
 
 function tagList(tags) {
   if (!Array.isArray(tags)) return [];
-  return tags.filter(t => typeof t === 'string').slice(0, LIMITS.tags).map(t => t.slice(0, LIMITS.tag));
+  return tags.filter(t => typeof t === 'string').slice(0, LIMITS.tags).map(t => maskPatterns(t.slice(0, LIMITS.body)).slice(0, LIMITS.tag));
 }
 
 // A note may come before the first sync of its project, so the project is created here.
 const savedProject = (db, key) => (key ? resolveProject(db, text(key, 'project', LIMITS.key), null) : null);
 
 export async function saveMemory(db, args) {
-  const title = text(args.title, 'title', LIMITS.title, { required: true });
-  const body = text(args.body, 'body', LIMITS.body, { required: true });
+  // Apps connected without the local bridge arrive here directly, so the server masks as well.
+  const title = maskPatterns(text(args.title, 'title', LIMITS.title, { required: true }));
+  const body = maskPatterns(text(args.body, 'body', LIMITS.body, { required: true }));
   const row = await db.prepare(`INSERT INTO records (kind, project_id, title, body, tags, occurred_at, tok_title, tok_body, category)
     VALUES ('note', ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ref, kind, version`)
     .bind(await savedProject(db, args.project), title, body, JSON.stringify(tagList(args.tags)), Date.now(), tokenize(title), tokenize(body), categorize(title, body))
@@ -50,8 +52,8 @@ export async function getRecords(db, refs) {
 export async function updateMemory(db, args) {
   const [row] = await getRecords(db, [args.ref]);
   if (!row || row.kind !== 'note') throw new HttpError(404, 'note not found');
-  const title = text(args.title, 'title', LIMITS.title) ?? row.title;
-  const body = text(args.body, 'body', LIMITS.body) ?? row.body;
+  const title = maskPatterns(text(args.title, 'title', LIMITS.title) ?? row.title);
+  const body = maskPatterns(text(args.body, 'body', LIMITS.body) ?? row.body);
   const tags = args.tags ? JSON.stringify(tagList(args.tags)) : row.tags;
   const result = await db.prepare(`UPDATE records SET title = ?, body = ?, tags = ?, tok_title = ?, tok_body = ?, category = ?,
     version = version + 1, occurred_at = ? WHERE ref = ? AND version = ? AND deleted = 0`)

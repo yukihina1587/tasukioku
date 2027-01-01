@@ -129,3 +129,23 @@ test('the bridge picks up a rotated token after a 401', async () => {
     assert.equal(requests, 4);
   } finally { bridge.kill(); server.close(); }
 });
+
+test('the bridge hides the tool meant for apps without hooks', async () => {
+  let requests = 0;
+  const server = http.createServer((request, response) => {
+    requests += 1;
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'save' }, { name: 'log' }] } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const home = homeWith({ endpoint: `http://127.0.0.1:${server.address().port}` });
+  fs.writeFileSync(path.join(home, '.tasukioku', 'mcp-token'), 't');
+  const bridge = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp-bridge.mjs', import.meta.url)), '--home', home]);
+  const replies = bridge.stdout[Symbol.asyncIterator]();
+  const ask = async message => { bridge.stdin.write(`${JSON.stringify(message)}\n`); return JSON.parse((await replies.next()).value); };
+  try {
+    assert.deepEqual((await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools, [{ name: 'save' }]);
+    assert.ok((await ask({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'log', arguments: {} } })).error);
+    assert.equal(requests, 1);
+  } finally { bridge.kill(); server.close(); }
+});

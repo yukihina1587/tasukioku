@@ -7,10 +7,13 @@ import { mask } from './mask.mjs';
 import { serverFetch } from './server.mjs';
 
 const TIMEOUT_MS = 15000;
+// For apps without hooks. The tools set up here already record through hooks.
+const HOOKLESS_ONLY = ['log'];
 const flag = process.argv.indexOf('--home');
 const home = flag > 0 ? process.argv[flag + 1] : os.homedir();
 
 function clean(message, cfg) {
+  if (message.method === 'tools/call' && HOOKLESS_ONLY.includes(message.params?.name)) throw new Error('this tool is already recorded by its hooks');
   // Private records are searched only when the user's own setup says so.
   if (message.method === 'tools/call' && message.params?.arguments) {
     const { include_private: _, ...args } = message.params.arguments;
@@ -48,7 +51,9 @@ async function forward(message) {
     const reason = await response.json().then(body => String(body.error ?? '').slice(0, 120), () => '');
     throw new Error(`server answered ${response.status}${reason ? `: ${reason}` : ''}`);
   }
-  return response.json();
+  const reply = await response.json();
+  if (message.method !== 'tools/list' || !reply.result?.tools) return reply;
+  return { ...reply, result: { ...reply.result, tools: reply.result.tools.filter(tool => !HOOKLESS_ONLY.includes(tool.name)) } };
 }
 
 async function handle(line) {
