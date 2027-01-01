@@ -150,6 +150,11 @@ test('the viewer classifies, groups by repository, filters and deletes, only wit
   assert.equal(health.items[0].private, true);
   assert.equal((await get('/ui/api/records?repo=alpha&q=parser')).items.length, 1);
   assert.ok((await get('/ui/api/stats')).repo.some(r => r.name === 'alpha'));
+  assert.equal((await get('/ui/api/records?session=sv')).items.length, 2);
+  assert.equal((await get('/ui/api/records?days=1&repo=alpha')).items.length, 2);
+  assert.equal((await get('/ui/api/records?days=99')).items.length, (await get('/ui/api/records')).items.length, 'an unknown period is ignored');
+  const counts = (await get('/ui/api/stats')).counts;
+  assert.ok(counts.total >= 3 && counts.today >= 3 && counts.latest >= at);
   await call('/ui/api/delete', 'mcp-t', { ref: health.items[0].ref });
   assert.equal((await get('/ui/api/records?project=local:repos&category=health')).items.length, 0);
   assert.equal((await get('/ui/api/record?ref=' + alpha.items[0].ref)).ref, alpha.items[0].ref);

@@ -6,6 +6,9 @@ const STYLE = String.raw`
 [hidden] { display:none !important; }
 body { margin:0; font:14px/1.6 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
 header, main { max-width:1100px; margin:0 auto; padding:12px 16px; }
+header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+.stats { color:var(--dim); font-size:13px; }
+.stats b { color:var(--ink); font-size:16px; }
 h1 { font-size:20px; margin:0; } h1 span { color:var(--accent); }
 input, select, button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
 button { cursor:pointer; }
@@ -14,7 +17,17 @@ button { cursor:pointer; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
 .chip { display:inline-block; margin:2px; padding:2px 8px; font-size:13px; }
 .chip.on { border-color:var(--accent); color:var(--accent); }
-.item { display:block; width:100%; text-align:left; margin:6px 0; }
+.item { display:block; width:100%; text-align:left; margin:6px 0; border-left:4px solid var(--line); }
+.item:hover { border-color:var(--accent); }
+.item .title { font-weight:600; }
+.badge { display:inline-block; padding:0 7px; margin-right:5px; border:1px solid var(--line); border-radius:99px; font-size:12px; color:var(--dim); }
+.badge.tool { color:var(--accent); border-color:var(--accent); }
+.day { margin:18px 0 4px; font-weight:700; color:var(--dim); }
+.active { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.active:empty { display:none; }
+.period .chip.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+@media (max-width:640px) { .groups { grid-template-columns:minmax(0,1fr); } input[size] { width:100%; } }
+.chip, .badge, .item { max-width:100%; overflow-wrap:anywhere; }
 .meta { color:var(--dim); font-size:12px; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 dialog { width:min(800px, 92vw); color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
@@ -34,8 +47,18 @@ const label = name => Object.hasOwn(LABELS, name) ? LABELS[name] : name;
 // Repository, tool and project names are shown as they are.
 const TRANSLATED = ['category', 'kind', 'type'];
 let query = new URLSearchParams();
+let period = '';
+let session = '';
+let lastDay = '';
+let seq = 0;
+let typing;
 let busy = false;
 const when = ms => new Date(ms).toLocaleString('ja-JP');
+const dayKey = ms => new Date(ms).toLocaleDateString('ja-JP');
+const ago = ms => { const m = Math.floor((Date.now() - ms) / 60000);
+  if (m < 1) return 'たった今'; if (m < 60) return m + '分前';
+  if (m < 1440) return Math.floor(m / 60) + '時間前'; if (m < 10080) return Math.floor(m / 1440) + '日前';
+  return dayKey(ms); };
 
 async function api(path, body) {
   const res = await fetch('/ui/api/' + path, { method: body ? 'POST' : 'GET',
@@ -47,6 +70,10 @@ async function api(path, body) {
 
 async function loadStats() {
   const stats = await api('stats');
+  if (stats.counts) $('stats').textContent = '';
+  if (stats.counts) for (const [n, text] of [[stats.counts.total, '件の記録'], [stats.counts.today ?? 0, '件（24時間）'], [stats.counts.week ?? 0, '件（7日）']]) {
+    const b = el('b', String(n)); $('stats').append(b, ' ' + text + '　');
+  }
   $('pending').hidden = !stats.pending;
   $('pending').textContent = '未分類 ' + stats.pending + ' 件を分類する';
   $('groups').replaceChildren(...Object.keys(TITLES).map(name => {
@@ -55,6 +82,7 @@ async function loadStats() {
     for (const row of stats[name]) {
       const shown = TRANSLATED.includes(name) || row.name === '-' ? label(row.name) : row.name;
       const chip = el('button', shown + ' ' + row.count, 'chip' + (chosen[name] === row.name ? ' on' : ''));
+      chip.dataset.group = name; chip.dataset.name = row.name;
       chip.onclick = () => {
         chosen[name] = chosen[name] === row.name ? '' : row.name;
         for (const other of card.querySelectorAll('.chip')) other.classList.remove('on');
@@ -70,11 +98,30 @@ async function loadStats() {
 function item(row) {
   const button = el('button', null, 'item card');
   const hide = row.private && !$('reveal').checked;
-  button.append(el('div', hide ? '（' + label(row.category) + 'の記録。題名は伏せています）' : row.title));
-  button.append(el('div', [when(row.occurred_at), label(row.kind), row.type && label(row.type), row.repo, row.tool, row.device, row.ref]
-    .filter(Boolean).join(' ・ '), 'meta'));
+  const badges = el('div');
+  for (const [text, cls] of [[row.tool, 'badge tool'], [label(row.kind), 'badge'], [row.type && label(row.type), 'badge'], [row.repo, 'badge']])
+    if (text) badges.append(el('span', text, cls));
+  button.append(badges);
+  button.append(el('div', hide ? '（' + label(row.category) + 'の記録。題名は伏せています）' : row.title, 'title'));
+  button.append(el('div', [ago(row.occurred_at), when(row.occurred_at), row.device, row.ref].filter(Boolean).join(' ・ '), 'meta'));
   button.onclick = () => run(() => open(row.ref, button));
   return button;
+}
+
+function activeBar() {
+  const bar = $('active');
+  bar.replaceChildren();
+  const add = (text, clear) => { const chip = el('button', text + ' ×', 'chip on'); chip.onclick = () => { clear(); syncChosen(); run(loadList); }; bar.append(chip); };
+  for (const [name, value] of Object.entries(chosen)) if (value) add(TITLES[name] + ': ' + (TRANSLATED.includes(name) || value === '-' ? label(value) : value), () => { chosen[name] = ''; });
+  if (period) add('期間: ' + period + '日', () => { period = ''; syncPeriod(); });
+  if (session) add('同じセッション', () => { session = ''; });
+  if ($('q').value) add('検索: ' + $('q').value, () => { $('q').value = ''; });
+}
+function syncChosen() {
+  for (const chip of document.querySelectorAll('#groups .chip')) chip.classList.toggle('on', chosen[chip.dataset.group] === chip.dataset.name);
+}
+function syncPeriod() {
+  for (const chip of document.querySelectorAll('.period .chip')) chip.classList.toggle('on', chip.dataset.days === period);
 }
 
 async function loadList(more) {
@@ -82,11 +129,23 @@ async function loadList(more) {
   if (!more) {
     query = new URLSearchParams(Object.entries(chosen).filter(([, v]) => v));
     if ($('q').value) query.set('q', $('q').value);
+    if (period) query.set('days', period);
+    if (session) query.set('session', session);
+    activeBar();
+    // The old cursor does not belong to the new query, so 'more' waits for the new first page.
+    next = null;
+    $('more').hidden = true;
   }
+  const mine = ++seq;
   const data = await api('records?' + query + (more ? '&before=' + encodeURIComponent(next) : ''));
+  if (mine !== seq) return;
   next = data.next;
-  if (!more) $('list').replaceChildren();
-  $('list').append(...data.items.map(item));
+  if (!more) { $('list').replaceChildren(); lastDay = ''; }
+  for (const row of data.items) {
+    const day = dayKey(row.occurred_at);
+    if (day !== lastDay) { lastDay = day; $('list').append(el('div', day, 'day')); }
+    $('list').append(item(row));
+  }
   if (!more && !data.items.length) $('list').append(el('p', '該当する記録はありません。'));
   $('more').hidden = !next;
 }
@@ -105,8 +164,15 @@ async function open(ref, row) {
     await api('delete', { ref });
     box.close();
     row.remove();
+    await loadStats();
   });
-  box.replaceChildren(...parts, close, ' ', remove);
+  const buttons = [close, ' ', remove];
+  if (record.session) {
+    const same = el('button', '同じセッションの記録');
+    same.onclick = () => { chosen = {}; period = ''; $('q').value = ''; session = record.session; syncChosen(); syncPeriod(); box.close(); run(loadList); };
+    buttons.push(' ', same);
+  }
+  box.replaceChildren(...parts, ...buttons);
   box.showModal();
 }
 
@@ -122,19 +188,36 @@ $('login').onsubmit = event => {
   token = $('token').value.trim();
   run(async () => { await refresh(); $('token').value = ''; $('login').hidden = true; $('app').hidden = false; });
 };
-$('search').onsubmit = event => { event.preventDefault(); run(loadList); };
+$('search').onsubmit = event => { event.preventDefault(); clearTimeout(typing); run(loadList); };
 $('more').onclick = () => {
   if (busy) return;
   busy = true;
   run(() => loadList(true)).finally(() => { busy = false; });
 };
-$('reveal').onchange = () => run(loadList);
-$('clear').onclick = () => {
-  chosen = {};
-  $('q').value = '';
-  for (const chip of document.querySelectorAll('.chip')) chip.classList.remove('on');
+$('reveal').onchange = () => {
+  // Private titles leave the screen at once, even if the reload fails.
+  if (!$('reveal').checked) $('list').replaceChildren();
   run(loadList);
 };
+$('clear').onclick = () => {
+  clearTimeout(typing);
+  chosen = {};
+  period = '';
+  session = '';
+  $('q').value = '';
+  syncChosen();
+  syncPeriod();
+  run(loadList);
+};
+for (const chip of document.querySelectorAll('.period .chip')) chip.onclick = () => {
+  period = period === chip.dataset.days ? '' : chip.dataset.days;
+  syncPeriod();
+  run(loadList);
+};
+const later = () => { clearTimeout(typing); typing = setTimeout(() => run(loadList), 400); };
+$('q').oninput = e => { if (!e.isComposing) later(); };
+$('q').addEventListener('compositionstart', () => clearTimeout(typing));
+$('q').addEventListener('compositionend', later);
 $('pending').onclick = () => run(async () => {
   let total = 0;
   let done;
@@ -148,7 +231,7 @@ $('pending').onclick = () => run(async () => {
 `;
 
 const BODY = String.raw`
-<header><h1>tasu<span>kioku</span></h1><div id="error" role="alert"></div></header>
+<header><h1>tasu<span>kioku</span></h1><div id="stats" class="stats"></div><div id="error" role="alert"></div></header>
 <main>
 <form id="login" class="bar">
   <input id="token" type="password" autocomplete="off" placeholder="mcp-token の中身" size="48" required>
@@ -162,6 +245,12 @@ const BODY = String.raw`
     <label><input type="checkbox" id="reveal"> 私的な分類の題名を表示</label>
     <button type="button" id="pending" hidden></button>
   </form>
+  <div class="bar period"><span class="meta">期間:</span>
+    <button type="button" class="chip" data-days="1">24時間</button>
+    <button type="button" class="chip" data-days="7">7日</button>
+    <button type="button" class="chip" data-days="30">30日</button>
+  </div>
+  <div id="active" class="active"></div>
   <div id="groups" class="groups"></div>
   <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。</p>
   <div id="list"></div>
