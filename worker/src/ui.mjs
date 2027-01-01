@@ -17,7 +17,11 @@ async function stats(db) {
   const [repo, category, kind, type, tool, project] = await Promise.all([
     group('r.repo'), group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
   const pending = (await db.prepare('SELECT COUNT(*) AS n FROM records WHERE deleted = 0 AND category IS NULL').first()).n;
-  return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES, opened: await openStats(db) };
+  const now = Date.now();
+  const counts = await db.prepare(`SELECT COUNT(*) AS total,
+      SUM(occurred_at >= ?) AS today, SUM(occurred_at >= ?) AS week, MAX(occurred_at) AS latest
+    FROM records WHERE deleted = 0`).bind(now - 86400000, now - 7 * 86400000).first();
+  return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES, opened: await openStats(db), counts };
 }
 
 function filters(query) {
@@ -30,6 +34,10 @@ function filters(query) {
     where.push(`${column} = ?`);
     values.push(value.slice(0, 200));
   }
+  const days = Number(query.get('days'));
+  if ([1, 7, 30].includes(days)) { where.push('r.occurred_at >= ?'); values.push(Date.now() - days * 86400000); }
+  const session = query.get('session');
+  if (session) { where.push('r.session = ?'); values.push(session.slice(0, 200)); }
   // The cursor carries the ref too: imported records often share a timestamp.
   const [at, ref] = (query.get('before') || '').split(':').map(Number);
   if (query.get('before') && Number.isFinite(at)) { where.push('(r.occurred_at, r.ref) < (?, ?)'); values.push(at, ref || 0); }
@@ -45,7 +53,7 @@ async function list(db, query) {
     where.push('records_fts MATCH ?');
     values.push(words.map(w => `"${w.replaceAll('"', '""')}"`).join(' AND '));
   }
-  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, p.key AS project
+  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, r.session, p.key AS project
     ${from} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.ref DESC LIMIT ${PAGE}`).bind(...values).all();
   return {
     items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
@@ -56,8 +64,8 @@ async function list(db, query) {
 async function detail(db, ref) {
   const [row] = await getRecords(db, [ref]);
   if (!row) throw new HttpError(404, 'record not found');
-  const { title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at } = row;
-  return { ref, title, body, result, next_steps, device, tool, type, repo, category, occurred_at: at, files: JSON.parse(row.files), opened: await openCount(db, row.ref) };
+  const { title, body, result, next_steps, device, tool, type, repo, category, session, occurred_at: at } = row;
+  return { ref, title, body, result, next_steps, device, tool, type, repo, category, session, occurred_at: at, files: JSON.parse(row.files), opened: await openCount(db, row.ref) };
 }
 
 // Fills repo and category for records stored before these columns existed, a batch per call.
