@@ -37,6 +37,10 @@ node agent/src/cli.mjs setup   # 最初の質問は Enter
 記録するフォルダを入力し、見つかったツールごとに、フックと検索・保存の道具を追加するか答えます。
 
 - **Codex**: `/hooks` で信頼するまで、フックは動きません
+- **画面なしで実行する場合**（Windows の Codex CLI 0.180、agy 1.6.7、Muse Code 1.5.5 で確認）
+  - `codex exec` は Stop フックを呼ばないため、そのやり取りは記録されません。記憶の道具は、`--approve-for-me` などの承認方法を指定しないと取り消されます。指定しても `save` が拒否される場合があります
+  - `agy -p` は、`permissions.allow` に `mcp(tasukioku/*)` がないと記憶の道具を拒否します
+  - `muse exec` は、信頼していないフォルダ（`--trust-workspace`）では記憶の道具を読み込まず、Muse 内蔵の記憶を使います
 - フックはこのリポジトリから実行するので、取得した場所から移動しないでください
 
 ## このPCか Cloudflare か

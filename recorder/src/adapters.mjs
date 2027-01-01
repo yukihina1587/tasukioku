@@ -2,7 +2,7 @@
 // Verified on Windows with Claude Code 2.1, Codex CLI 0.180, Antigravity CLI 1.6 and Muse Code 1.5.
 import fs from 'node:fs';
 
-const FILE_KEYS = ['file_path', 'path', 'filePath', 'TargetFile', 'AbsolutePath'];
+const FILE_KEYS = ['file_path', 'path', 'Path', 'filePath', 'TargetFile', 'AbsolutePath'];
 const WRITE_TOOLS = /edit|write|patch|replace|create/i;
 
 export function editedFiles(toolName, input) {

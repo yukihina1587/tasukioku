@@ -37,6 +37,10 @@ node agent/src/cli.mjs setup   # press Enter at the first question
 `setup` asks for the folder to record, then asks before adding hooks and the search/save tools to each tool it finds. Messages are in Japanese for now.
 
 - **Codex**: hooks do not run until you trust them with `/hooks`.
+- **Without a screen** (checked on Windows with Codex CLI 0.180, agy 1.6.7, Muse Code 1.5.5):
+  - `codex exec` does not run the Stop hook, so the turn is not recorded. Calls to the memory tools are cancelled unless an approval mode such as `--approve-for-me` is used, and that review may still refuse `save`.
+  - `agy -p` denies the memory tools unless `permissions.allow` holds `mcp(tasukioku/*)`.
+  - `muse exec` does not load the memory tools in a folder it does not trust (`--trust-workspace`) and uses its own memory instead.
 - Keep the cloned repository where it is: the hooks run from it.
 
 ## This PC or Cloudflare

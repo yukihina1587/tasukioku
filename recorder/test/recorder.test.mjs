@@ -1,3 +1,4 @@
+import { ADAPTERS } from '../src/adapters.mjs';
 import { callModel, parseAgy, parseCodex, parseMuse } from '../src/distill-call.mjs';
 import { distillerFor } from '../../agent/src/config.mjs';
 import test from 'node:test';
@@ -260,4 +261,9 @@ test('a request written after a notice block is kept, and settled cautions are n
   db.close();
   const items = [{ ref: 'f1', type: 'caution', title: '日付の表示がずれる' }, { ref: 'f2', type: 'resolved', title: '日付の表示がずれる' }];
   assert.deepEqual(relevant(items, ['日付', '表示'], { seen: [], session: 'me' }), []);
+});
+
+test('agy reports the edited file as Path', () => {
+  const data = { conversationId: 'c', cwd: 'x', toolCall: { name: 'write_file', args: { Path: 'note.txt', Content: 'hi', Overwrite: true } } };
+  assert.deepEqual(ADAPTERS.agy.read('PostToolUse', data).files, ['note.txt']);
 });
