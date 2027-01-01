@@ -132,6 +132,9 @@ async function loadList(more) {
     if (period) query.set('days', period);
     if (session) query.set('session', session);
     activeBar();
+    // The old cursor does not belong to the new query, so 'more' waits for the new first page.
+    next = null;
+    $('more').hidden = true;
   }
   const mine = ++seq;
   const data = await api('records?' + query + (more ? '&before=' + encodeURIComponent(next) : ''));
@@ -161,6 +164,7 @@ async function open(ref, row) {
     await api('delete', { ref });
     box.close();
     row.remove();
+    await loadStats();
   });
   const buttons = [close, ' ', remove];
   if (record.session) {
@@ -190,7 +194,11 @@ $('more').onclick = () => {
   busy = true;
   run(() => loadList(true)).finally(() => { busy = false; });
 };
-$('reveal').onchange = () => run(loadList);
+$('reveal').onchange = () => {
+  // Private titles leave the screen at once, even if the reload fails.
+  if (!$('reveal').checked) $('list').replaceChildren();
+  run(loadList);
+};
 $('clear').onclick = () => {
   clearTimeout(typing);
   chosen = {};
