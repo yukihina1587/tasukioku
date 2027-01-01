@@ -27,8 +27,14 @@ export function createTokens({ home = os.homedir(), log = console.log } = {}) {
   log('同じ値をサーバーに登録してください: wrangler secret put SYNC_TOKEN / MCP_TOKEN（README 参照）');
 }
 
-const missingTokens = home => TOKEN_NAMES.filter(name => !fs.existsSync(path.join(dataDir(home), name)))
-  .map(name => `${name} がありません。cli.mjs tokens で作るか、他のPCからコピーしてください。`);
+const tokenCommands = home => {
+  try { return JSON.parse(fs.readFileSync(configFile(home), 'utf8')).tokenCommands || {}; }
+  catch { return {}; }
+};
+
+const missingTokens = home => TOKEN_NAMES
+  .filter(name => !fs.existsSync(path.join(dataDir(home), name)) && !tokenCommands(home)[name])
+  .map(name => `${name} がありません。cli.mjs tokens で作るか、他のPCからコピーするか、config.json の tokenCommands に取得コマンドを書いてください。`);
 
 const savedEndpoint = home => (fs.existsSync(configFile(home)) ? JSON.parse(fs.readFileSync(configFile(home), 'utf8')).endpoint : null);
 

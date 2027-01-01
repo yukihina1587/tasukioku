@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 export const dataDir = (home = os.homedir()) => path.join(home, '.tasukioku');
 export const configFile = home => path.join(dataDir(home), 'config.json');
@@ -26,6 +27,11 @@ export function loadConfig(home = os.homedir()) {
   const endpoint = local ? LOCAL_URL : String(raw.endpoint || '').replace(/\/$/, '');
   if (!local && !isSafeEndpoint(endpoint)) throw new Error('config.endpoint must be "local" or start with https://');
   if (!raw.device) throw new Error('config.device is required');
+  const tokenCommands = raw.tokenCommands || {};
+  if (typeof tokenCommands !== 'object' || Array.isArray(tokenCommands)
+    || Object.entries(tokenCommands).some(([name, command]) => !['sync-token', 'mcp-token'].includes(name) || typeof command !== 'string' || !command.trim())) {
+    throw new Error('config.tokenCommands must map "sync-token" and "mcp-token" to command strings');
+  }
   return {
     endpoint,
     local,
@@ -52,7 +58,30 @@ export function loadConfig(home = os.homedir()) {
     redactTerms: raw.redactTerms || [],
     autoSync: raw.autoSync === true,
     usageLog: raw.usageLog === true,
+    tokenCommands,
   };
 }
 
-export const readToken = (cfg, name) => fs.readFileSync(path.join(cfg.dir, name), 'utf8').trim();
+// Tokens normally live in files under ~/.tasukioku. Environments that keep secrets in a
+// vault or keychain instead can name a command in config.tokenCommands that prints the
+// token to stdout, so no secret has to be written to disk. The command comes from the
+// user's own config file, the same trust level as the hook commands in tool settings.
+const tokenCache = new Map();
+
+export function readToken(cfg, name) {
+  const file = path.join(cfg.dir, name);
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8').trim();
+  const command = cfg.tokenCommands?.[name];
+  if (!command) return fs.readFileSync(file, 'utf8').trim();
+  const key = `${cfg.dir}\n${name}`;
+  if (tokenCache.has(key)) return tokenCache.get(key);
+  let token;
+  try {
+    token = execFileSync(command, { shell: true, encoding: 'utf8', timeout: 10000, windowsHide: true }).trim();
+  } catch {
+    throw new Error(`${name} を取得するコマンドが失敗しました: tokenCommands["${name}"]`);
+  }
+  if (!token) throw new Error(`${name} を取得するコマンドが空の値を返しました: tokenCommands["${name}"]`);
+  tokenCache.set(key, token);
+  return token;
+}
