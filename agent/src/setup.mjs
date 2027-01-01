@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { configFile, dataDir, isSafeEndpoint, loadConfig } from './config.mjs';
+import { checkTokenCommands, configFile, dataDir, isSafeEndpoint, loadConfig, readConfigFile } from './config.mjs';
 import { installHook } from './settings.mjs';
 import { preview, runSync, skipPending } from './sync.mjs';
 import { chooseDistill } from './distill-setup.mjs';
@@ -17,8 +17,11 @@ const RETRIES = 3;
 
 export function createTokens({ home = os.homedir(), log = console.log } = {}) {
   fs.mkdirSync(dataDir(home), { recursive: true });
+  const commands = tokenCommands(home);
   for (const name of TOKEN_NAMES) {
     const file = path.join(dataDir(home), name);
+    // A file would take the command's place and put the secret on disk.
+    if (commands[name]) { log(`${name} は tokenCommands で取得するため、作りません。`); continue; }
     if (fs.existsSync(file)) { log(`${file} は既にあります（変更しません）。`); continue; }
     fs.chmodSync(dataDir(home), 0o700);
     fs.writeFileSync(file, randomBytes(32).toString('base64url'), { mode: 0o600 });
@@ -27,16 +30,14 @@ export function createTokens({ home = os.homedir(), log = console.log } = {}) {
   log('同じ値をサーバーに登録してください: wrangler secret put SYNC_TOKEN / MCP_TOKEN（README 参照）');
 }
 
-const tokenCommands = home => {
-  try { return JSON.parse(fs.readFileSync(configFile(home), 'utf8')).tokenCommands || {}; }
-  catch { return {}; }
-};
+// A config that cannot be read must stop here: treating it as empty would put secrets on disk.
+const tokenCommands = home => (fs.existsSync(configFile(home)) ? checkTokenCommands(readConfigFile(home).tokenCommands) : {});
 
 const missingTokens = home => TOKEN_NAMES
   .filter(name => !fs.existsSync(path.join(dataDir(home), name)) && !tokenCommands(home)[name])
   .map(name => `${name} がありません。cli.mjs tokens で作るか、他のPCからコピーするか、config.json の tokenCommands に取得コマンドを書いてください。`);
 
-const savedEndpoint = home => (fs.existsSync(configFile(home)) ? JSON.parse(fs.readFileSync(configFile(home), 'utf8')).endpoint : null);
+const savedEndpoint = home => (fs.existsSync(configFile(home)) ? readConfigFile(home).endpoint : null);
 
 const older = (version, [major, minor]) => {
   const [a, b] = version.split('.').map(Number);
@@ -64,7 +65,7 @@ const existingFolder = answer => (path.isAbsolute(answer) && fs.existsSync(answe
 
 // A config copied from another PC names folders that may not exist here.
 async function fixFolders({ home, ask, log }) {
-  const config = JSON.parse(fs.readFileSync(configFile(home), 'utf8'));
+  const config = readConfigFile(home);
   const missing = Object.entries(config.folders ?? {}).filter(([, folder]) => !fs.existsSync(folder));
   for (const [name, folder] of missing) {
     const answer = existingFolder((await ask(`${name} のフォルダ ${folder} がありません。このPCでのフルパス: `)).trim());
@@ -77,7 +78,11 @@ async function fixFolders({ home, ask, log }) {
 // Everything is validated before the file is written, so a typo never gets stuck in it.
 async function ensureConfig({ home, ask, log }) {
   const file = configFile(home);
-  if (fs.existsSync(file)) return log(`config.json は既存のものを使います: ${file}`);
+  // A file written by hand may hold only some settings, such as tokenCommands; ask for the rest.
+  const existing = fs.existsSync(file) ? readConfigFile(home) : {};
+  // Checked before any tool is changed.
+  checkTokenCommands(existing.tokenCommands);
+  if (existing.endpoint && existing.device) return log(`config.json は既存のものを使います: ${file}`);
   const endpoint = await askUntil(ask, log, '保存先。このPCだけなら Enter、Cloudflare を使うなら URL（https://...workers.dev）: ',
     a => (!a || a === 'local' ? 'local' : isSafeEndpoint(a.replace(/\/$/, '')) ? a.replace(/\/$/, '') : null), 'URL は https:// で始めてください。');
   const hostname = os.hostname().toLowerCase();
@@ -85,14 +90,16 @@ async function ensureConfig({ home, ask, log }) {
   const folder = await askUntil(ask, log, '記録する作業フォルダ（フルパス）: ', existingFolder, '存在するフォルダのフルパスを入力してください。');
   const project = path.basename(folder);
   // The shared key comes from the folder name, so use the same name on every PC.
-  const config = { endpoint, device, projects: { [project]: `local:${project.toLowerCase()}` }, folders: { [project]: folder }, denyTerms: [], redactTerms: [] };
+  // What was just answered wins over what the file already held.
+  const config = { denyTerms: [], redactTerms: [], ...existing, endpoint, device,
+    projects: { ...existing.projects, [project]: `local:${project.toLowerCase()}` }, folders: { ...existing.folders, [project]: folder } };
   fs.mkdirSync(dataDir(home), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify(config, null, 2));
   return log(`config.json を作成しました: ${file}`);
 }
 
 function saveChoices(home, choices) {
-  const config = JSON.parse(fs.readFileSync(configFile(home), 'utf8'));
+  const config = readConfigFile(home);
   fs.writeFileSync(configFile(home), JSON.stringify({ ...config, ...choices }, null, 2));
 }
 
