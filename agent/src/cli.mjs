@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -35,9 +36,11 @@ async function importHistory([from, ...rest]) {
 async function viewer() {
   const cfg = (await import('./config.mjs')).loadConfig();
   const tokenFile = path.join(cfg.dir, 'mcp-token');
-  if (!cfg.local) return console.log(`ブラウザで開いてください: ${cfg.endpoint}/ui\n鍵: ${tokenFile} の中身`);
+  const fromCommand = cfg.tokenCommands['mcp-token'] && !fs.existsSync(tokenFile);
+  const key = fromCommand ? 'tokenCommands["mcp-token"] のコマンドが表示する値' : `${tokenFile} の中身`;
+  if (!cfg.local) return console.log(`ブラウザで開いてください: ${cfg.endpoint}/ui\n鍵: ${key}`);
   const { url } = await (await import('./ui-server.mjs')).startViewer(cfg);
-  console.log(`ブラウザで開いてください: ${url}\n鍵: ${tokenFile} の中身\n終了するには Ctrl+C を押してください。`);
+  console.log(`ブラウザで開いてください: ${url}\n鍵: ${key}\n終了するには Ctrl+C を押してください。`);
 }
 
 async function change([target]) {

@@ -88,12 +88,14 @@ npx wrangler secret put MCP_TOKEN    # contents of ~/.tasukioku/mcp-token
 
 Already set up on this PC: run `switch <URL>`. New PC: copy the two token files, run `setup` and enter the URL. Keep the same folder name. Automatic sending is on only if you agree.
 
-If secrets must not sit in files on a PC, name a command that prints each token instead. Put it in `~/.tasukioku/config.json` before running `setup` with the URL, and skip copying the token files. A token file, when present, wins over the command.
+If secrets must not sit in files on a PC, name a command that prints each token instead. Before running `setup`, create the `~/.tasukioku` folder and put this in `config.json` inside it (if the file exists, add the `tokenCommands` key to it), then enter the URL in `setup`, and skip copying the token files. A token file, when present, wins over the command. The command must print only the token, and runs in cmd.exe on Windows and `/bin/sh` elsewhere. Every hook starts a new process and runs it again, so use one that answers quickly without asking for confirmation.
 
 ```json
-"tokenCommands": {
-  "sync-token": "op read op://vault/tasukioku/sync-token",
-  "mcp-token": "op read op://vault/tasukioku/mcp-token"
+{
+  "tokenCommands": {
+    "sync-token": "op read op://vault/tasukioku/sync-token",
+    "mcp-token": "op read op://vault/tasukioku/mcp-token"
+  }
 }
 ```
 

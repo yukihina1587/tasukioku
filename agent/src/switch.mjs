@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { configFile, isSafeEndpoint, LOCAL_URL, loadConfig, readToken } from './config.mjs';
+import { configFile, isSafeEndpoint, LOCAL_URL, loadConfig, readConfigFile, readToken } from './config.mjs';
 import { serverFetch } from './server.mjs';
 
 const TIMEOUT_MS = 30000;
@@ -74,7 +74,7 @@ export async function runSwitch(target, { home = os.homedir(), ask, log = consol
   await call(to, '/v1/export?after=0');
   await checkMcpToken(to);
   const total = await count(from);
-  const config = JSON.parse(fs.readFileSync(configFile(home), 'utf8'));
+  const config = readConfigFile(home);
   // Keeping records on this PC needs no consent; sending them on stays as it was.
   const autoSync = to.local || config.autoSync === true;
   const where = to.local ? 'このPC' : `${endpoint}${autoSync ? '（以後の記録も自動で送ります）' : ''}`;

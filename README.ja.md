@@ -88,12 +88,14 @@ npx wrangler secret put MCP_TOKEN    # ~/.tasukioku/mcp-token の中身
 
 このPCを設定済みなら、`switch <URL>` を実行します。新しいPCなら、2つのトークンのファイルをコピーしてから `setup` を実行し、URL を入力します。フォルダ名は同じにしてください。自動送信は、同意した場合だけ有効になります。
 
-秘密情報をファイルに置けないPCでは、トークンを表示するコマンドを指定できます。URLを入力して `setup` を実行する前に `~/.tasukioku/config.json` へ書き、トークンのファイルのコピーは省きます。ファイルがある場合は、そちらが優先されます。
+秘密情報をファイルに置けないPCでは、トークンを表示するコマンドを指定できます。`setup` を実行する前に `~/.tasukioku` フォルダを作り、中の `config.json` に次の内容を書いて（ファイルがある場合は `tokenCommands` の項目を足して）から `setup` で URL を入力し、トークンのファイルのコピーは省きます。ファイルがある場合は、そちらが優先されます。コマンドは鍵だけを表示するものにしてください。Windows では cmd.exe、それ以外では `/bin/sh` で実行します。フックのたびに実行されるので、確認を求めずにすぐ返るコマンドを使ってください。
 
 ```json
-"tokenCommands": {
-  "sync-token": "op read op://vault/tasukioku/sync-token",
-  "mcp-token": "op read op://vault/tasukioku/mcp-token"
+{
+  "tokenCommands": {
+    "sync-token": "op read op://vault/tasukioku/sync-token",
+    "mcp-token": "op read op://vault/tasukioku/mcp-token"
+  }
 }
 ```
 

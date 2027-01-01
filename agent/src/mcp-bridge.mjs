@@ -2,7 +2,7 @@
 // Local stdio MCP server that forwards to the user's Worker, so no tool config has to hold the token.
 import os from 'node:os';
 import { createInterface } from 'node:readline';
-import { loadConfig, readToken } from './config.mjs';
+import { forgetToken, loadConfig, readToken } from './config.mjs';
 import { mask } from './mask.mjs';
 import { serverFetch } from './server.mjs';
 
@@ -28,12 +28,21 @@ function clean(message, cfg) {
 
 async function forward(message) {
   const cfg = loadConfig(home);
-  const response = await serverFetch(cfg)(`${cfg.endpoint}/mcp`, {
+  const body = JSON.stringify(clean(message, cfg));
+  const send = token => serverFetch(cfg)(`${cfg.endpoint}/mcp`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
-    body: JSON.stringify(clean(message, cfg)),
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
+  const token = readToken(cfg, 'mcp-token');
+  let response = await send(token);
+  // A rotated token is fetched again at once. Nothing was done by a rejected request.
+  if (response.status === 401) {
+    forgetToken(cfg, 'mcp-token');
+    const fresh = readToken(cfg, 'mcp-token');
+    if (fresh !== token) response = await send(fresh);
+  }
   if (response.status === 202) return null;
   if (!response.ok) {
     const reason = await response.json().then(body => String(body.error ?? '').slice(0, 120), () => '');

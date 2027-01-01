@@ -21,17 +21,29 @@ export function distillerFor(cfg, tool) {
   return cfg.distillWith === 'none' ? null : cfg.distillWith;
 }
 
+// Editors on Windows may save a byte order mark; a mistake must name the file it is in.
+export function readConfigFile(home) {
+  const text = fs.readFileSync(configFile(home), 'utf8').replace(/^\uFEFF/, '');
+  try { return JSON.parse(text); }
+  catch (error) { throw new Error(`${configFile(home)} を読めません。JSON の書き方を確認してください: ${error.message}`); }
+}
+
+export function checkTokenCommands(value) {
+  const commands = value || {};
+  if (typeof commands !== 'object' || Array.isArray(commands)
+    || Object.entries(commands).some(([name, command]) => !['sync-token', 'mcp-token'].includes(name) || typeof command !== 'string' || !command.trim())) {
+    throw new Error('config.tokenCommands must map "sync-token" and "mcp-token" to command strings');
+  }
+  return commands;
+}
+
 export function loadConfig(home = os.homedir()) {
-  const raw = JSON.parse(fs.readFileSync(configFile(home), 'utf8'));
+  const raw = readConfigFile(home);
   const local = raw.endpoint === 'local';
   const endpoint = local ? LOCAL_URL : String(raw.endpoint || '').replace(/\/$/, '');
   if (!local && !isSafeEndpoint(endpoint)) throw new Error('config.endpoint must be "local" or start with https://');
   if (!raw.device) throw new Error('config.device is required');
-  const tokenCommands = raw.tokenCommands || {};
-  if (typeof tokenCommands !== 'object' || Array.isArray(tokenCommands)
-    || Object.entries(tokenCommands).some(([name, command]) => !['sync-token', 'mcp-token'].includes(name) || typeof command !== 'string' || !command.trim())) {
-    throw new Error('config.tokenCommands must map "sync-token" and "mcp-token" to command strings');
-  }
+  const tokenCommands = checkTokenCommands(raw.tokenCommands);
   return {
     endpoint,
     local,
@@ -66,22 +78,37 @@ export function loadConfig(home = os.homedir()) {
 // vault or keychain instead can name a command in config.tokenCommands that prints the
 // token to stdout, so no secret has to be written to disk. The command comes from the
 // user's own config file, the same trust level as the hook commands in tool settings.
+// A result is reused only briefly: the MCP bridge stays running while tokens are rotated.
+const TOKEN_CACHE_MS = 5 * 60 * 1000;
+// Local mode runs both commands inside one hook, which has 20 seconds in all.
+const COMMAND_TIMEOUT_MS = 5000;
 const tokenCache = new Map();
+
+const cacheKey = (cfg, name) => `${cfg.dir}\n${name}\n${cfg.tokenCommands?.[name]}`;
+
+// An HTTP client quotes a header it rejects, so a malformed token must never reach one.
+function checked(token, name) {
+  if (!/^[\x21-\x7e]+$/.test(token)) throw new Error(`${name} に空白、改行、全角文字などが含まれています。鍵だけが1行になるようにしてください。`);
+  return token;
+}
+
+export const forgetToken = (cfg, name) => tokenCache.delete(cacheKey(cfg, name));
 
 export function readToken(cfg, name) {
   const file = path.join(cfg.dir, name);
-  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8').trim();
   const command = cfg.tokenCommands?.[name];
-  if (!command) return fs.readFileSync(file, 'utf8').trim();
-  const key = `${cfg.dir}\n${name}`;
-  if (tokenCache.has(key)) return tokenCache.get(key);
+  if (!command || fs.existsSync(file)) return checked(fs.readFileSync(file, 'utf8').trim(), name);
+  const key = cacheKey(cfg, name);
+  const cached = tokenCache.get(key);
+  if (cached && Date.now() - cached.at < TOKEN_CACHE_MS) return cached.token;
   let token;
   try {
-    token = execFileSync(command, { shell: true, encoding: 'utf8', timeout: 10000, windowsHide: true }).trim();
+    // What the command writes to stderr is not passed on: it may quote a credential.
+    token = execFileSync(command, { shell: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: COMMAND_TIMEOUT_MS, windowsHide: true }).trim();
   } catch {
     throw new Error(`${name} を取得するコマンドが失敗しました: tokenCommands["${name}"]`);
   }
   if (!token) throw new Error(`${name} を取得するコマンドが空の値を返しました: tokenCommands["${name}"]`);
-  tokenCache.set(key, token);
+  tokenCache.set(key, { token: checked(token, name), at: Date.now() });
   return token;
 }
