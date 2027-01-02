@@ -383,11 +383,16 @@ test('a repository is guessed from paths only when they agree', () => {
   assert.deepEqual(guess('/home/u/workspace/repos/gamma/a.js'), found('gamma'), 'a parent folder inside another');
   assert.deepEqual(guess('/home/u/repos/beta/a.js'), found('Beta'), 'spelled as it is stored');
   assert.deepEqual(guess('alpha/worker/a.js', './alpha/b.js'), found('alpha'));
-  for (const file of ['gamma/a.js', 'alpha', 'src/a.js', '/opt/alpha/a.js', '/home/u/Repositries/notes.md', '/home/u/Repositries/.git/config',
-    '/home/u/workspace/gamma/a.js', '/home/u/.claude/projects/alpha/a.md']) assert.deepEqual(guess(file), found(null), file);
+  for (const file of ['alpha', 'src/a.js', './a.js', '.github/a.yml', 'C:\\a.js', '~/a.js', '/home/u/Repositries/notes.md',
+    '/home/u/Repositries/.git/config', '/home/u/.claude/projects/alpha/a.md']) assert.deepEqual(guess(file), found(null), file);
+  for (const file of ['gamma/a.js', '../gamma/a.js', '/opt/alpha/a.js', '/home/u/workspace/gamma/a.js']) assert.deepEqual(guess(file), conflict, file);
   assert.deepEqual(guess('alpha/a.js', 'beta/a.js'), conflict);
   assert.deepEqual(guess('alpha/a.js', 'alpha/b.js', 'beta/a.js'), found('alpha'), 'two of three are enough');
   assert.deepEqual(guess('alpha/a.js', 'alpha/b.js', 'alpha/c.js', 'beta/a.js', 'beta/b.js'), conflict);
+  const unknown = ['gamma/a.js', 'gamma/b.js', 'gamma/c.js', 'gamma/d.js', 'gamma/e.js'];
+  assert.deepEqual(guess(...unknown, 'alpha/b.js'), conflict, 'unknown folders count against the known one');
+  assert.deepEqual(guess('gamma/a.js', 'alpha/a.js', 'alpha/b.js'), found('alpha'), 'one unknown folder of three is not too many');
+  assert.deepEqual(guess('src/a.js', 'README.md', 'lib/b.js', 'alpha/b.js'), found('alpha'), 'paths without a clue do not count');
 });
 
 // Imported records keep a missing repository, while a sync fills it from the session.
@@ -405,6 +410,8 @@ test('guessed repositories count and filter like stored ones, and are never stor
     row(9, 'gs-clear', null, ['guess-b/a.js']),
     row(10, 'gs-clear', null, ['guess-a/a.js', 'guess-b/a.js']),
     row(11, null, null, [], { next_steps: null }),
+    row(12, 'gs-clear', null, ['guess-new/a.js', 'guess-new/b.js']),
+    row(13, 'gs-clear', null, ['src/a.js']),
   ]);
   const path = 'records?tool=guess';
   const all = (await ui(path)).items;
@@ -413,22 +420,23 @@ test('guessed repositories count and filter like stored ones, and are never stor
   assert.deepEqual(by.get('guess 4'), ['guess-a', 'session']);
   assert.deepEqual(by.get('guess 8'), ['guess-c', 'path']);
   assert.deepEqual(by.get('guess 9'), ['guess-b', 'path'], 'its own files come before the session');
-  for (const n of [7, 10, 11]) assert.deepEqual(by.get('guess ' + n), [null, undefined], 'no guess from a tie, a conflict or nothing');
+  assert.deepEqual(by.get('guess 13'), ['guess-a', 'session'], 'paths without a clue leave it to the session');
+  for (const n of [7, 10, 11, 12]) assert.deepEqual(by.get('guess ' + n), [null, undefined], 'no guess from a tie, a conflict, an unknown folder or nothing');
 
   const titles = async (repo, extra = '') => (await ui(`${path}&repo=${encodeURIComponent(repo)}${extra}`)).items.map(i => i.title);
-  assert.deepEqual(await titles('guess-a'), ['guess 5', 'guess 4', 'guess 2', 'guess 1'], 'stored and guessed in one order');
+  assert.deepEqual(await titles('guess-a'), ['guess 13', 'guess 5', 'guess 4', 'guess 2', 'guess 1'], 'stored and guessed in one order');
   assert.deepEqual(await titles('guess-b'), ['guess 9', 'guess 6', 'guess 3']);
   assert.deepEqual(await titles('guess-c'), ['guess 8']);
-  assert.deepEqual(await titles(NO_REPO), ['guess 11', 'guess 10', 'guess 7']);
+  assert.deepEqual(await titles(NO_REPO), ['guess 12', 'guess 11', 'guess 10', 'guess 7']);
   const { repos } = await ui(path + '&next_steps=1&by_repo=1');
-  assert.deepEqual(Object.fromEntries(repos.map(r => [r.name, r.count])), { 'guess-a': 4, 'guess-b': 3, 'guess-c': 1, [NO_REPO]: 2 });
+  assert.deepEqual(Object.fromEntries(repos.map(r => [r.name, r.count])), { 'guess-a': 5, 'guess-b': 3, 'guess-c': 1, [NO_REPO]: 3 });
   for (const { name, count } of repos) assert.equal((await titles(name, '&next_steps=1')).length, count, name);
 
   const stats = await ui('stats');
   const count = (from, name) => from.repo.find(r => r.name === name)?.count ?? 0;
-  assert.deepEqual(['guess-a', 'guess-b', 'guess-c'].map(name => count(stats, name)), [4, 3, 1]);
-  assert.equal(count(stats, NO_REPO), count(before, NO_REPO) + 3);
-  assert.equal(stats.guessed, before.guessed + 3);
+  assert.deepEqual(['guess-a', 'guess-b', 'guess-c'].map(name => count(stats, name)), [5, 3, 1]);
+  assert.equal(count(stats, NO_REPO), count(before, NO_REPO) + 4);
+  assert.equal(stats.guessed, before.guessed + 4);
   assert.equal(stats.repo.reduce((sum, r) => sum + r.count, 0), stats.counts.total);
 
   const detail = await ui('record?ref=' + all.find(i => i.title === 'guess 8').ref);
@@ -439,7 +447,7 @@ test('guessed repositories count and filter like stored ones, and are never stor
     exported.push(...page.records);
     after = page.next;
   }
-  for (const n of [4, 8, 9]) assert.equal(exported.find(r => r.ext_id === 'gs' + n).repo, null, 'the record itself is unchanged');
+  for (const n of [4, 8, 9, 13]) assert.equal(exported.find(r => r.ext_id === 'gs' + n).repo, null, 'the record itself is unchanged');
 });
 
 test('pages of a repository hold stored and guessed records without gaps or repeats', async () => {

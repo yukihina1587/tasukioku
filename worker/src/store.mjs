@@ -1,6 +1,7 @@
 import { maskPatterns } from '../../spec/mask.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, notPrivate } from './classify.mjs';
+import { dropGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 
 export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
@@ -68,6 +69,7 @@ export async function deleteRecord(db, ref) {
   // Keep only the id so a later sync cannot restore the content.
   await db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
     tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', repo = NULL, category = NULL, tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref).run();
+  dropGuesses(db);
   return { ref, deleted: true };
 }
 

@@ -2,7 +2,7 @@
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, NO_REPO, PRIVATE_CATEGORIES } from './classify.mjs';
 import { lastDays } from './days.mjs';
-import { countRepos, guessRepos, withGuess } from './guess.mjs';
+import { cachedGuesses, countRepos, dropGuesses, guessRepos, withGuess } from './guess.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
@@ -23,7 +23,7 @@ async function stats(db) {
   const group = async (column, from = 'FROM records r') => (await db.prepare(
     `SELECT COALESCE(${column}, '${NONE}') AS name, COUNT(*) AS count ${from} WHERE r.deleted = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 100`).all()).results;
   const [stored, guesses, category, kind, type, tool, project] = await Promise.all([
-    db.prepare('SELECT repo AS name, COUNT(*) AS count FROM records WHERE deleted = 0 GROUP BY repo').all(), guessRepos(db),
+    db.prepare('SELECT repo AS name, COUNT(*) AS count FROM records WHERE deleted = 0 GROUP BY repo').all(), cachedGuesses(db),
     group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
   // Each guessed record moves from "no repository" to its guess, so the total stays the same.
   const moved = [...guesses.values()].map(guess => ({ name: guess.repo, count: 1 }));
@@ -87,6 +87,12 @@ function repoSearches(name, guesses) {
   return [['r.repo = ?', name], ...(refs.length ? [[`r.repo IS NULL AND r.ref IN ${listed}`, JSON.stringify(refs)]] : [])];
 }
 
+// The filters that also limit which guesses are needed.
+function span(query) {
+  const days = Number(query.get('days'));
+  return { session: query.get('session')?.slice(0, 200), days: [1, 7, 30].includes(days) ? days : null };
+}
+
 function filters(query, repo) {
   const where = ['r.deleted = 0'];
   const values = [];
@@ -98,10 +104,9 @@ function filters(query, repo) {
     where.push(`${column} = ?`);
     values.push(value.slice(0, 200));
   }
-  const days = Number(query.get('days'));
-  if ([1, 7, 30].includes(days)) { where.push('r.occurred_at >= ?'); values.push(Date.now() - days * 86400000); }
-  const session = query.get('session');
-  if (session) { where.push('r.session = ?'); values.push(session.slice(0, 200)); }
+  const { session, days } = span(query);
+  if (days) { where.push('r.occurred_at >= ?'); values.push(Date.now() - days * 86400000); }
+  if (session) { where.push('r.session = ?'); values.push(session); }
   if (query.get('next_steps') === '1') where.push("r.next_steps <> ''");
   // The cursor carries the ref too: imported records often share a timestamp.
   const [at, ref] = (query.get('before') || '').split(':').map(Number);
@@ -141,8 +146,8 @@ async function repoCounts(db, query, guesses) {
 async function list(db, query) {
   const chosen = query.get('repo')?.slice(0, 200);
   const counted = query.get('by_repo') === '1';
-  // Filtering and counting need every guess. A plain page needs only those of its own records.
-  const every = chosen || counted ? await guessRepos(db) : null;
+  // Filtering and counting need every guess within the session or period. A plain page needs only those of its own records.
+  const every = chosen || counted ? await cachedGuesses(db, span(query)) : null;
   // Long text is sent only to the view that shows it.
   const steps = query.get('next_steps') === '1'
     ? `, substr(r.next_steps, 1, ${NEXT_CHARS}) || CASE WHEN length(r.next_steps) > ${NEXT_CHARS} THEN '…' ELSE '' END AS next_steps` : '';
@@ -176,6 +181,7 @@ async function reindex(db) {
     WHERE r.deleted = 0 AND r.category IS NULL LIMIT ${REINDEX_BATCH}`).all();
   if (!results.length) {
     await shareRepos(db);
+    dropGuesses(db);
     return { done: 0 };
   }
   const rows = results.map(row => {
@@ -184,6 +190,7 @@ async function reindex(db) {
   });
   await db.prepare(`UPDATE records SET repo = j.value ->> 'repo', category = j.value ->> 'category'
     FROM json_each(?) j WHERE records.ref = j.value ->> 'ref'`).bind(JSON.stringify(rows)).run();
+  dropGuesses(db);
   return { done: rows.length };
 }
 
