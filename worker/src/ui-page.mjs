@@ -120,8 +120,9 @@ async function loadStats() {
   if (stats.counts) for (const [n, text] of [[stats.counts.total, '件の記録'], [stats.counts.today ?? 0, '件（24時間）'], [stats.counts.week ?? 0, '件（7日）']]) {
     const b = el('b', String(n)); $('stats').append(b, ' ' + text + '　');
   }
-  $('pending').hidden = !stats.pending;
-  $('pending').textContent = '未分類 ' + stats.pending + ' 件を分類する';
+  const todo = [stats.pending && '未分類 ' + stats.pending + ' 件を分類する', stats.unguessed && 'リポジトリ未推測 ' + stats.unguessed + ' 件を推測する'].filter(Boolean);
+  $('pending').hidden = !todo.length;
+  $('pending').textContent = todo.join(' ・ ');
   $('groups').replaceChildren(...Object.keys(TITLES).map(name => {
     const card = el('section', null, 'card');
     card.append(el('strong', TITLES[name]), el('br'));
@@ -538,15 +539,20 @@ const later = () => { clearTimeout(typing); typing = setTimeout(() => run(loadLi
 $('q').oninput = e => { if (!e.isComposing) later(); };
 $('q').addEventListener('compositionstart', () => clearTimeout(typing));
 $('q').addEventListener('compositionend', later);
+// Guesses per press. The database allows a limited number of writes a day, so the rest waits for another press.
+const GUESS_LIMIT = 1000;
 $('pending').onclick = () => run(async () => {
   let total = 0;
+  let guessed = 0;
   let done;
   try {
     do {
-      done = (await api('reindex', {})).done;
+      const step = await api('reindex', {});
+      done = step.done;
+      guessed += step.guessed;
       total += done;
-      $('pending').textContent = total + ' 件を分類しました…';
-    } while (done);
+      $('pending').textContent = total + ' 件を処理しました…';
+    } while (done && guessed < GUESS_LIMIT);
   } finally {
     // A session kept from before may have become private, even if a later batch failed.
     dropSessions();
@@ -588,7 +594,7 @@ const BODY = String.raw`
     <button type="button" class="chip" data-days="30">30日</button>
   </div>
   <div id="groups" class="groups"></div>
-  <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。保存時にリポジトリが決まらなかった記録は、表示する時に推測し、「推測」と付けます。</p>
+  <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。リポジトリが決まらなかった記録は、保存する時に推測し、「推測」と付けます。</p>
   <div id="active" class="active"></div>
   <div id="list"></div>
   <button id="more" hidden>さらに表示</button>

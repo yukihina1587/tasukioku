@@ -1,6 +1,6 @@
 // Copying records between servers (this PC and Cloudflare). Running it again changes nothing.
 import { tokenize } from '../../spec/tokenize.mjs';
-import { dropGuesses } from './guess.mjs';
+import { clearGuesses, updateGuesses, votedSessions } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS } from './store.mjs';
 
@@ -19,7 +19,8 @@ export async function exportRecords(db, after) {
     WHERE r.ref > ? ORDER BY r.ref LIMIT ${PAGE}`).bind(Number(after) || 0).all();
   const records = [];
   let chars = 0;
-  for (const { ref, project_id, tok_title, tok_body, ...row } of results) {
+  // Guesses are left out, as the receiving server makes its own from the repositories it knows.
+  for (const { ref, project_id, tok_title, tok_body, repo_guess, repo_guess_source, ...row } of results) {
     chars += row.body.length;
     if (records.length && chars > PAGE_CHARS) break;
     records.push(row);
@@ -69,11 +70,17 @@ export async function importRecords(db, payload) {
   const updates = COLUMNS.filter(c => c !== 'ext_id' && c !== 'kind').map(c => `${c} = excluded.${c}`).join(', ');
   // A deletion always wins; otherwise the newer copy does, and nothing revives a deleted record.
   const insert = db.prepare(`INSERT INTO records (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})
-    ON CONFLICT(kind, ext_id) DO UPDATE SET ${updates}
+    ON CONFLICT(kind, ext_id) DO UPDATE SET ${updates}, repo_guess = NULL, repo_guess_source = NULL
     WHERE records.deleted = 0 AND (excluded.deleted = 1 OR excluded.occurred_at > records.occurred_at)`);
   if (rows.length) {
-    await db.batch(rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c])))));
-    dropGuesses(db);
+    const extIds = rows.map(({ row }) => row.ext_id);
+    const voted = votedSessions(rows.map(({ row }) => row));
+    // A replaced record may leave another session, which loses its vote.
+    const { results: replaced } = await db.prepare('SELECT session, repo FROM records WHERE ext_id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(extIds)).all();
+    await db.batch([clearGuesses(db, { extIds, sessions: voted }),
+      ...rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c]))))]);
+    await updateGuesses(db, { extIds, sessions: [...new Set([...voted, ...votedSessions(replaced)])] });
   }
   return { received: rows.length };
 }

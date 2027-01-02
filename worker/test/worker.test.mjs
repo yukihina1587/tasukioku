@@ -398,7 +398,7 @@ test('a repository is guessed from paths only when they agree', () => {
 // Imported records keep a missing repository, while a sync fills it from the session.
 const load = async records => assert.equal((await call('/v1/import', 'sync-t', { records })).status, 200);
 
-test('guessed repositories count and filter like stored ones, and are never stored', async () => {
+test('guessed repositories count and filter like stored ones, and are kept apart from them', async () => {
   const at = Date.now() - 60000;
   const row = (n, session, repo, files = [], extra) => ({ ext_id: 'gs' + n, kind: 'turn', project: 'local:guess', title: 'guess ' + n, body: 'x',
     next_steps: 'go on', tool: 'guess', category: 'tech', session, repo, files: JSON.stringify(files), occurred_at: at + n, ...extra });
@@ -448,6 +448,14 @@ test('guessed repositories count and filter like stored ones, and are never stor
     after = page.next;
   }
   for (const n of [4, 8, 9, 13]) assert.equal(exported.find(r => r.ext_id === 'gs' + n).repo, null, 'the record itself is unchanged');
+  assert.ok(exported.every(r => !('repo_guess' in r) && !('repo_guess_source' in r)), 'guesses are not exported');
+
+  assert.equal((await call('/ui/api/reguess', 'sync-t', {})).status, 401);
+  const again = await call('/ui/api/reguess', 'mcp-t', { after: 0 });
+  assert.equal(again.status, 200);
+  assert.ok((await again.json()).done > 0);
+  assert.equal((await ui('stats')).unguessed, 0);
+  assert.deepEqual(await titles('guess-c'), ['guess 8'], 'guessing again gives the same answer');
 });
 
 test('pages of a repository hold stored and guessed records without gaps or repeats', async () => {

@@ -1,5 +1,15 @@
-// Guesses the repository of records stored without one, for the viewer only. Nothing is written:
-// a guess is made again for each answer, or kept in memory for a short time, and always comes with what it is based on.
+// Guesses the repository of records stored without one, for the viewer only. A guess is made when a record is written and
+// kept in columns of its own (repo_guess, repo_guess_source), never in repo. The viewer only reads those columns.
+//
+// A guess depends on more than its record, and a write must not read every record to get that:
+// - The known repositories come from records_by_repo, about one row read per repository.
+// - The votes of a session come from the records of that session. A write that may change them guesses again for
+//   the other records of the session too. Their guesses are cleared in the batch of that write (clearGuesses), so that
+//   none from former votes stays if guessing fails.
+// - A repository that becomes known later does not change older guesses. reguess() goes through them again, on request only.
+// Records from before these columns, and those whose guessing failed, hold NULL (not guessed yet) until fillGuesses()
+// reaches them, also on request only.
+// '' means that a guess was tried and none was found, so that those records are not tried again and again.
 import { NO_REPO, notPrivate, PARENTS } from './classify.mjs';
 
 // Parent folders whose children are repositories by name. Below the others, such as workspace, only a known name counts.
@@ -104,103 +114,98 @@ async function storedRepos(db) {
   return results.map(row => row.name);
 }
 
-const SCOPES = {
-  refs: 'AND ref IN (SELECT value FROM json_each(?))',
-  sessions: 'AND session IN (SELECT value FROM json_each(?))',
-  session: 'AND session = ?',
-  since: 'AND occurred_at >= ?',
-};
-
-// Guesses as ref => { repo, from, session }, where from is 'path', 'session' or 'title'. Without a scope, for every record
-// that lacks a repository. A scope reads less but never guesses differently, so a page and the counts agree.
-// The + keeps a condition off the index: the given records, or the records of a session, are the shorter way in.
-// A start time is the exception, as records_by_repo is ordered by time.
+// Guesses for the records that the rest of the FROM clause selects, which must all lack a repository, and stores what has changed.
+// The + keeps a condition off the index: the records of a session are the shorter way in.
 // The viewer holds back the titles of private records, so they are not used: a guess would tell what such a title says.
-export async function guessRepos(db, scope, value) {
-  if (Array.isArray(value) && !value.length) return new Map();
-  const off = scope && scope !== 'since' ? '+' : '';
+// Another request may write between the read and the update here, and its guess is the newer one. So a record is skipped if
+// it is no longer as it was read: every write of its title, files or session changes version or occurred_at, classifying it
+// changes category, and a change of votes clears the guess. These are compared, as the texts could be too long to send back.
+// Gives the refs it went through, in no particular order.
+async function guessAndStore(db, selection, values) {
   const { results } = await db.prepare(`WITH loose AS (
-      SELECT ref, session, files, CASE WHEN ${notPrivate('category')} THEN title ELSE '' END AS title FROM records
-      WHERE ${off}deleted = 0 AND ${off}repo IS NULL ${scope ? SCOPES[scope] : ''}),
+      SELECT ref, version, occurred_at, category, session, files, repo_guess, repo_guess_source,
+        CASE WHEN ${notPrivate('category')} THEN title ELSE '' END AS title
+      FROM records ${selection}),
     counted AS (
       SELECT session, repo, COUNT(*) AS votes FROM records
       WHERE session IN (SELECT session FROM loose) AND +deleted = 0 AND +repo IS NOT NULL GROUP BY session, repo),
     chosen AS (
       SELECT session, repo FROM (SELECT session, repo, votes, SUM(votes) OVER (PARTITION BY session) AS total FROM counted)
       WHERE votes * 3 >= total * 2)
-    SELECT l.ref, l.session, l.files, l.title, c.repo AS session_repo FROM loose l LEFT JOIN chosen c ON c.session = l.session
-    WHERE l.files <> '[]' OR l.title <> '' OR c.repo IS NOT NULL`).bind(...(scope ? [Array.isArray(value) ? JSON.stringify(value) : value] : [])).all();
-  if (!results.length) return new Map();
+    SELECT l.*, c.repo AS session_repo FROM loose l LEFT JOIN chosen c ON c.session = l.session`).bind(...values).all();
+  if (!results.length) return [];
   const names = await storedRepos(db);
   const known = knownNames(names);
   const fromTitle = titleGuesser(names);
-  const guesses = new Map();
-  for (const { ref, session, files, title, session_repo: shared } of results) {
+  const guess = ({ files, title, session_repo: shared }) => {
     const { repo, conflict } = repoFromPaths(JSON.parse(files), known);
     // Files that point to several repositories, or to unknown folders, are not overruled by the session or the title.
-    if (conflict) continue;
-    if (repo) guesses.set(ref, { repo, from: 'path', session });
-    else if (shared) guesses.set(ref, { repo: shared, from: 'session', session });
-    else {
-      const named = fromTitle(title);
-      if (named) guesses.set(ref, { repo: named, from: 'title', session });
-    }
+    if (conflict) return null;
+    if (repo) return { repo, from: 'path' };
+    if (shared) return { repo: shared, from: 'session' };
+    const named = fromTitle(title);
+    return named ? { repo: named, from: 'title' } : null;
+  };
+  const changed = results.map(row => ({ row, ...(guess(row) ?? { repo: '', from: null }) }))
+    .filter(({ row, repo, from }) => row.repo_guess !== repo || row.repo_guess_source !== from)
+    .map(({ row, repo, from }) => ({ ref: row.ref, version: row.version, at: row.occurred_at, category: row.category,
+      old_repo: row.repo_guess, old_from: row.repo_guess_source, repo, from }));
+  // One statement, as the free plan limits the queries per request.
+  if (changed.length) {
+    await db.prepare(`UPDATE records SET repo_guess = j.value ->> 'repo', repo_guess_source = j.value ->> 'from'
+      FROM json_each(?) j WHERE records.ref = j.value ->> 'ref' AND +records.deleted = 0 AND +records.repo IS NULL
+        AND +records.version = j.value ->> 'version' AND +records.occurred_at = j.value ->> 'at' AND +records.category IS j.value ->> 'category'
+        AND +records.repo_guess IS j.value ->> 'old_repo' AND +records.repo_guess_source IS j.value ->> 'old_from'`).bind(JSON.stringify(changed)).run();
   }
-  return guesses;
+  return results.map(row => row.ref);
 }
 
-// Guesses are kept for a short time, so that pages and requests at the same time share them. A write drops them, but only
-// in the isolate that made it. The time limit covers the others.
-const CACHE_MS = 60000;
-// How long to wait for the guesses another request is making. If that request is cancelled, its queries may never answer.
-const JOIN_MS = 1000;
-const caches = new WeakMap();
-
-// To be called after every write that may change a guess. Guesses still being made then are not kept either.
-export const dropGuesses = db => { caches.delete(db); };
-
-async function join(pending) {
-  let timer;
-  const late = new Promise(resolve => { timer = setTimeout(resolve, JOIN_MS, null); });
-  try { return await Promise.race([pending, late]); }
-  catch { return null; }
-  finally { clearTimeout(timer); }
+// A statement that clears the guesses a write may make wrong, to be put first in the batch of that write. Takes the records
+// about to be written, which may take their vote away from the session they are stored in, and the sessions that get a vote.
+// A guess from paths does not depend on votes and is kept.
+export function clearGuesses(db, { refs = [], extIds = [], sessions = [] }) {
+  return db.prepare(`UPDATE records SET repo_guess = NULL, repo_guess_source = NULL
+    WHERE +deleted = 0 AND +repo IS NULL AND +repo_guess IS NOT NULL AND +repo_guess_source IS NOT 'path' AND session IN (
+      SELECT value FROM json_each(?)
+      UNION SELECT session FROM records WHERE ref IN (SELECT value FROM json_each(?)) AND +repo IS NOT NULL
+      UNION SELECT session FROM records WHERE ext_id IN (SELECT value FROM json_each(?)) AND +repo IS NOT NULL)`)
+    .bind(...[sessions, refs, extIds].map(list => JSON.stringify(list)));
 }
 
-// The guesses for a search, which may be limited to a session or to the last days. They cover at least the records
-// of that search, and are shared: do not change them.
-export async function cachedGuesses(db, { session, days } = {}) {
-  const now = Date.now();
-  if (!caches.has(db)) caches.set(db, new Map());
-  const cache = caches.get(db);
-  for (const [key, entry] of cache) if (entry.until <= now) cache.delete(key);
-  let [key, scope, value] = ['all'];
-  if (session) [key, scope, value] = [`session ${session}`, 'session', session];
-  // An earlier start covers a later one, so the number of days is enough as a key.
-  else if (days) [key, scope, value] = [`days ${days}`, 'since', now - days * 86400000];
+// The sessions these records vote in, each once: only a record with a repository has a vote.
+export const votedSessions = rows => [...new Set(rows.filter(row => row.repo && row.session).map(row => row.session))];
 
-  const found = cache.has('all') ? 'all' : key;
-  const entry = cache.get(found);
-  if (entry) {
-    const guesses = entry.guesses ?? await join(entry.pending);
-    if (guesses) return guesses;
-    if (cache.get(found) === entry) cache.delete(found);
-  }
-  const mine = { until: now + CACHE_MS, pending: guessRepos(db, scope, value) };
-  cache.set(key, mine);
+// To be called after every write, with the written records and the sessions whose votes may have changed.
+// The records are stored by then, so a failure here must not make the caller write them again. The write has set their
+// guess to NULL, and clearGuesses() those of the other records in these sessions, so fillGuesses() makes up for it.
+export async function updateGuesses(db, { refs = [], extIds = [], sessions = [] }) {
   try {
-    mine.guesses = await mine.pending;
-    return mine.guesses;
+    await guessAndStore(db, `WHERE +deleted = 0 AND +repo IS NULL AND ref IN (
+        SELECT value FROM json_each(?)
+        UNION SELECT ref FROM records WHERE ext_id IN (SELECT value FROM json_each(?))
+        UNION SELECT ref FROM records WHERE session IN (SELECT value FROM json_each(?)))`, [refs, extIds, sessions].map(list => JSON.stringify(list)));
   } catch (error) {
-    if (cache.get(key) === mine) cache.delete(key);
-    throw error;
+    console.error(error);
   }
 }
 
-// A row with its guess filled in. repo_guess marks it as one.
-export function withGuess(row, guesses) {
-  const guess = row.repo === null ? guesses.get(row.ref) : null;
-  return guess ? { ...row, repo: guess.repo, repo_guess: guess.from } : row;
+// Guesses for up to this many records that have none yet, the latest first. Gives their number.
+export async function fillGuesses(db, limit) {
+  const refs = await guessAndStore(db, `INDEXED BY records_pending_guess
+    WHERE deleted = 0 AND repo IS NULL AND repo_guess IS NULL ORDER BY ref DESC LIMIT ?`, [limit]);
+  return refs.length;
+}
+
+// Guesses again for up to this many records after the given ref, with the repositories known by now.
+// next is the ref to continue after, or null at the end.
+export async function reguess(db, after, limit) {
+  const refs = await guessAndStore(db, 'WHERE ref > ? AND +deleted = 0 AND +repo IS NULL ORDER BY ref LIMIT ?', [after, limit]);
+  return { done: refs.length, next: refs.length === limit ? Math.max(...refs) : null };
+}
+
+// A row as the viewer gets it: with a guess in place of a missing repository, and repo_guess telling what it is based on.
+export function withGuess({ repo_guess: guess, repo_guess_source: from, ...row }) {
+  return row.repo === null && guess ? { ...row, repo: guess, repo_guess: from } : row;
 }
 
 // Adds up rows of { name, count } per repository, the largest first. A missing name is NO_REPO.
