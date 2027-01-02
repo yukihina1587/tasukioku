@@ -245,6 +245,27 @@ test('a title names a repository only when the name is distinctive and the only 
   assert.equal(titleGuesser(['Tasukioku'])('tasukiroku を直す'), 'Tasukioku', 'spelled as it is stored');
 });
 
+test('a dot inside a longer name is not the end of a name in a title, but a period is', () => {
+  assert.equal(titleGuesser(['next'])('next.js の更新'), null);
+  assert.equal(titleGuesser(['next', 'next.js'])('next.js の更新'), 'next.js');
+  const guess = titleGuesser(['alpha']);
+  for (const [title, repo] of [
+    ['foo.alpha を直す', null], ['alpha.js を直す', null],
+    ['fix alpha.', 'alpha'], ['Fix alpha. Next, the docs', 'alpha'], ['Done. alpha を直す', 'alpha'], ['alpha.を直す', 'alpha'],
+  ]) assert.equal(guess(title), repo, title);
+});
+
+test('stored names that differ only in case are not guessed from a title', () => {
+  for (const names of [['FooBar', 'foobar', 'alpha'], ['foobar', 'FooBar', 'alpha'], ['FooBar', 'FOOBAR', 'alpha']]) {
+    const guess = titleGuesser(names);
+    for (const [title, repo] of [['foobar を直す', null], ['FooBar を直す', null], ['alpha を直す', 'alpha'], ['FooBar と alpha', 'alpha']]) {
+      assert.equal(guess(title), repo, `${names}: ${title}`);
+    }
+  }
+  assert.equal(titleGuesser(['Tasukioku', 'tasukioku'])('tasukiroku を直す'), null, 'an alias does not choose one of them');
+  assert.equal(titleGuesser(['shared-memory', 'Claude-Mem', 'claude-mem'])('claude-mem を直す'), null, 'nor does it replace them');
+});
+
 test('a title is used after paths and the session, and counts and filters like the other guesses', async t => {
   const db = fresh(t);
   const named = { title: 'alpha を直す' };

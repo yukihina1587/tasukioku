@@ -82,17 +82,22 @@ const isDistinctive = name => name.length >= TITLE_NAME_MIN && !name.startsWith(
 // Makes a function that gives the one repository a title names, or null if it names none or several.
 export function titleGuesser(names) {
   const known = knownNames(names);
+  // Stored names that differ only in case cannot be told apart in a title. They stay as targets without a repository,
+  // so that no alias takes their place.
+  const ambiguous = new Set(names.filter(name => known.get(name.toLowerCase()) !== name).map(name => name.toLowerCase()));
   const targets = new Map();
   for (const name of [...names, ...BUILT_IN]) {
     const lower = name.toLowerCase();
-    if (isDistinctive(lower)) targets.set(lower, known.get(lower) ?? name);
+    if (isDistinctive(lower)) targets.set(lower, ambiguous.has(lower) ? null : known.get(lower) ?? name);
   }
   for (const [alias, name] of ALIASES) if (!targets.has(alias) && targets.has(name)) targets.set(alias, targets.get(name));
   // The longest first. A name inside a longer one, such as alpha in alpha-tools, does not count, but Japanese may follow without a space.
+  // A dot between such characters joins them too, as in next.js, but one that ends a sentence does not.
   const choices = [...targets.keys()].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = new RegExp(`(?<![a-z0-9_-])(?:${choices.join('|')})(?![a-z0-9_-])`, 'g');
+  const pattern = new RegExp(`(?<![a-z0-9_-]|[a-z0-9_-]\\.)(?:${choices.join('|')})(?!\\.?[a-z0-9_-])`, 'g');
   return title => {
     const found = new Set(Array.from(title.toLowerCase().matchAll(pattern), ([name]) => targets.get(name)));
+    found.delete(null);
     return found.size === 1 ? [...found][0] : null;
   };
 }
