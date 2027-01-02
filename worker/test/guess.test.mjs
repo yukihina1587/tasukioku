@@ -17,15 +17,13 @@ import { fileURLToPath } from 'node:url';
 const DAY = 86400000;
 const MIGRATIONS = fileURLToPath(new URL('../migrations', import.meta.url));
 
-const tempDir = t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-guess-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
-};
+const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-guess-'));
 // A database that keeps the text of every query in db.sqls.
-const fresh = (t, dir = tempDir(t)) => {
+const fresh = (t, dir) => {
+  if (dir === undefined) dir = tempDir();
   const db = openLocalDb(dir);
-  t.after(() => db.close());
+  // Windows cannot unlink a database that is still open, so close before removing.
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const prepare = db.prepare;
   db.sqls = [];
   db.prepare = sql => {
@@ -370,7 +368,7 @@ test('guesses are not exported', async t => {
 });
 
 test('a database from before the guess columns is upgraded, and its records wait to be guessed', async t => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const old = new DatabaseSync(path.join(dir, 'memory.db'));
   old.exec('CREATE TABLE _migrations (name TEXT PRIMARY KEY)');
   for (const name of fs.readdirSync(MIGRATIONS).filter(n => n.endsWith('.sql') && n < '0005').sort()) {
