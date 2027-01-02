@@ -137,11 +137,32 @@ test('another site cannot use the sign-in of the browser to change records', asy
   assert.equal(await change({}, { token: 'mcp-t' }), 200, 'the token is never sent by itself');
 });
 
+test('a valid token does not wait for the signing keys', async () => {
+  const jwt = await signer.sign();
+  const stubbed = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls += 1; throw new Error('offline'); };
+  // No other test uses this team, so its keys are never in the shared cache.
+  try { assert.equal(await status('/ui/api/records', { jwt, token: 'mcp-t' }, { ...env, ACCESS_TEAM_DOMAIN: 'unreachable-team.cloudflareaccess.com' }), 200); }
+  finally { globalThis.fetch = stubbed; }
+  assert.equal(calls, 0);
+});
+
+test('a sign-in still counts when the token does not', async () => {
+  const jwt = await signer.sign();
+  const noSecret = { ...env, MCP_TOKEN: undefined };
+  assert.equal(await status('/ui/api/records', { jwt, token: 'wrong' }), 200);
+  assert.equal(await status('/ui/api/records', { jwt }, noSecret), 200);
+  assert.equal(await status('/ui/api/records', { jwt, token: 'mcp-t' }, noSecret), 200);
+  assert.equal(await status('/ui/api/records', { jwt: 'abc', token: 'wrong' }), 401);
+  assert.equal(await status('/ui/api/records', { jwt: 'abc', token: 'mcp-t' }, noSecret), 503);
+});
+
 // The check on its own, with a clock and keys that the test controls.
 function setup(answer = () => Response.json({ keys: [signer.jwk] })) {
   const state = { answer, calls: 0, now: Date.now(), logs: [] };
   const check = createAccessCheck({ fetchImpl: async () => { state.calls += 1; return state.answer(); }, now: () => state.now, log: line => state.logs.push(line) });
-  state.check = jwt => check(new Request(`${HOST}/ui/api/stats`, { headers: { 'cf-access-jwt-assertion': jwt } }), ACCESS);
+  state.check = (jwt, settings = ACCESS) => check(new Request(`${HOST}/ui/api/stats`, { headers: { 'cf-access-jwt-assertion': jwt } }), settings);
   return state;
 }
 
@@ -169,7 +190,38 @@ test('without usable signing keys nobody is signed in, until they are back', asy
   const state = setup(() => { throw new Error('offline'); });
   assert.equal(await state.check(jwt), false);
   state.answer = keys(signer.jwk);
+  state.now += 61 * 1000;
   assert.equal(await state.check(jwt), true);
+});
+
+test('a failed fetch of the signing keys is not repeated for each request', async () => {
+  const state = setup(() => { throw new Error('offline'); });
+  const jwt = await signer.sign();
+  assert.deepEqual([await state.check(jwt), await state.check(jwt), state.calls], [false, false, 1]);
+  state.now += 59 * 1000;
+  assert.deepEqual([await state.check(jwt), state.calls], [false, 1]);
+  state.now += 2 * 1000;
+  assert.deepEqual([await state.check(jwt), await state.check(jwt), state.calls], [false, false, 2], 'tried again, and the new failure counts too');
+  assert.deepEqual([...new Set(state.logs)], ['Access sign-in refused: signing keys are unavailable']);
+});
+
+test('a known key keeps working while the signing keys cannot be renewed', async () => {
+  const state = setup();
+  const good = await signer.sign();
+  const unknown = await signer.sign({}, { kid: 'unknown' });
+  assert.deepEqual([await state.check(good), state.calls], [true, 1]);
+  state.now += 61 * 1000;
+  state.answer = () => new Response('', { status: 500 });
+  assert.deepEqual([await state.check(unknown), state.calls], [false, 2]);
+  assert.deepEqual([await state.check(good), await state.check(unknown), await state.check(good), state.calls], [true, false, true, 2]);
+});
+
+test('a failure for one team does not hold back another', async () => {
+  const state = setup(() => { throw new Error('offline'); });
+  const other = 'other-team.cloudflareaccess.com';
+  assert.deepEqual([await state.check(await signer.sign()), state.calls], [false, 1]);
+  state.answer = () => Response.json({ keys: [signer.jwk] });
+  assert.deepEqual([await state.check(await signer.sign({ iss: `https://${other}` }), { ...ACCESS, ACCESS_TEAM_DOMAIN: other }), state.calls], [true, 2]);
 });
 
 test('the log names the reason, but neither the token nor the address', async () => {

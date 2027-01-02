@@ -34,6 +34,16 @@ const ROUTES = {
 
 const hasAccess = createAccessCheck();
 
+async function authorize(request, env, secret, isUi) {
+  if (!isUi) return requireToken(request, env[secret]);
+  // The token comes first: checking a sign-in may have to wait for Cloudflare's signing keys.
+  if (request.headers.has('authorization')) {
+    try { return await requireToken(request, env[secret]); }
+    catch { /* A sign-in may still let the request in; otherwise the same error is thrown below. */ }
+  }
+  if (!await hasAccess(request, env)) await requireToken(request, env[secret]);
+}
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
@@ -48,7 +58,7 @@ export default {
     if (!route) return json({ error: 'not found' }, 404);
     try {
       const [secret, handler] = route;
-      if (!(isUi && await hasAccess(request, env))) await requireToken(request, env[secret]);
+      await authorize(request, env, secret, isUi);
       return await handler(request, env);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);

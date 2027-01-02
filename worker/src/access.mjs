@@ -65,6 +65,7 @@ function fromViewer(request) {
 
 export function createAccessCheck({ fetchImpl = (...args) => fetch(...args), now = Date.now, log = line => console.warn(line) } = {}) {
   let cache = null;
+  let failure = null;
 
   async function fetchKeys(teamDomain) {
     const response = await fetchImpl(`https://${teamDomain}/cdn-cgi/access/certs`, { redirect: 'manual', signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
@@ -84,10 +85,16 @@ export function createAccessCheck({ fetchImpl = (...args) => fetch(...args), now
     const age = cache?.teamDomain === teamDomain ? now() - cache.fetchedAt : Infinity;
     // Keys rotate, so an unknown one is looked up again, but made-up names must not cause a fetch each time.
     if (age > JWKS_TTL_MS || (age > JWKS_RETRY_MS && !cache.keys.has(kid))) {
+      // While the keys cannot be fetched, requests must not each wait for another attempt.
+      if (failure?.teamDomain === teamDomain && now() - failure.failedAt <= JWKS_RETRY_MS) refuse('signing keys are unavailable');
       let keys;
       try { keys = await fetchKeys(teamDomain); }
-      catch { refuse('signing keys are unavailable'); }
+      catch {
+        failure = { teamDomain, failedAt: now() };
+        refuse('signing keys are unavailable');
+      }
       cache = { teamDomain, keys, fetchedAt: now() };
+      failure = null;
     }
     return cache.keys.get(kid) ?? refuse('unknown key');
   }
