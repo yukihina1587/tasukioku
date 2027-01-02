@@ -13,6 +13,39 @@ The screenshot shows made-up records.
 
 The page itself holds no data. The token stays in the page's memory only, so reloading asks for it again. Anyone who has the token can read and delete your records, so do not share it.
 
+## Open it without the token (Cloudflare Access, optional)
+
+People who sign in through Cloudflare Access can open the list without entering the token. Without this setup the token is needed, as before.
+
+**Protect only `/ui` with Access.** If it covers the whole host, AI tools and the sync, which use `/mcp` and `/v1/*`, are stopped by its login. Turning on Access for `workers.dev` in the Worker's settings covers the whole host, so do not use that switch.
+
+1. In Cloudflare Zero Trust, add a self-hosted application for your Worker's host name with the path `ui`.
+2. Give it a single Allow policy that names your own email address.
+3. Note the application's AUD tag and your team domain (`<team>.cloudflareaccess.com`).
+4. Store the three values in the Worker. Type each value when asked. They stay out of the repository and survive the next deploy.
+
+   ```bash
+   cd worker
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com, without https://
+   npx wrangler secret put ACCESS_AUD           # the AUD tag
+   npx wrangler secret put ALLOWED_EMAILS       # allowed addresses, separated by commas
+   ```
+
+5. Check what is covered.
+
+   ```bash
+   curl -sI <URL>/ui                              # a redirect to Access (302)
+   curl -sI <URL>/ui/api/session                  # 302 as well; if not, add the path ui/* too
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST <URL>/mcp   # 401; a 302 means too much is covered
+   ```
+
+Good to know:
+
+- The Worker also checks the signature, issuer, AUD, expiry and email address itself (ignoring upper and lower case). If anything does not match, a setting is missing, or the signing keys cannot be fetched, the page asks for the token. The Worker log gives the reason as `Access sign-in refused: …`.
+- Someone who is signed in can read and delete records in the viewer, like someone who has the token. `/mcp` and `/v1/*` need the token even then.
+- If the sign-in runs out while the list is open, loading fails. Reload the page.
+- **Effect on the CLI**: the `rules` command, and the part of `stats` that shows how often agents opened records, use `/ui/api/*`, so with Cloudflare they stop working once Access covers `/ui`. To keep them, add a custom domain to the Worker just for the viewer, protect only that domain with Access, and leave `endpoint` at the original address.
+
 ## What you can do
 
 - Browse records, newest first, and search them.

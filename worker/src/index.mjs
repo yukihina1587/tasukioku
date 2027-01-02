@@ -1,3 +1,4 @@
+import { createAccessCheck } from './access.mjs';
 import { buildContext } from './context.mjs';
 import { HttpError, json, readJson, requireToken, text } from './http.mjs';
 import { handleMcp } from './mcp.mjs';
@@ -31,18 +32,23 @@ const ROUTES = {
   'POST /mcp': ['MCP_TOKEN', (request, env) => handleMcp(request, env.DB)],
 };
 
+const hasAccess = createAccessCheck();
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (request.method === 'GET' && pathname === '/health') return json({ ok: true });
-    // The page itself holds no data; its API below needs the token.
+    // The page itself holds no data; its API below needs the token or a Cloudflare Access sign-in.
     if (request.method === 'GET' && pathname === '/ui') return uiPage();
     const name = `${request.method} ${pathname}`;
-    const route = ROUTES[name] ?? (Object.hasOwn(UI_ROUTES, name) ? ['MCP_TOKEN', (req, env) => UI_ROUTES[name](req, env.DB)] : null);
+    // Tells the page whether to ask for the token, and nothing else.
+    if (name === 'GET /ui/api/session') return Response.json({ authenticated: await hasAccess(request, env) }, { headers: { 'cache-control': 'no-store' } });
+    const isUi = Object.hasOwn(UI_ROUTES, name);
+    const route = ROUTES[name] ?? (isUi ? ['MCP_TOKEN', (req, env) => UI_ROUTES[name](req, env.DB)] : null);
     if (!route) return json({ error: 'not found' }, 404);
     try {
       const [secret, handler] = route;
-      await requireToken(request, env[secret]);
+      if (!(isUi && await hasAccess(request, env))) await requireToken(request, env[secret]);
       return await handler(request, env);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);

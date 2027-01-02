@@ -2,6 +2,8 @@
 
 All requests except `GET /health` need `Authorization: Bearer <token>`.
 `SYNC_TOKEN` covers `/v1/projects/*` and `/v1/sync/*`. `MCP_TOKEN` covers `/v1/context` and `/mcp`.
+The viewer's own API (`/ui/api/*`) takes `MCP_TOKEN` or, if configured, a Cloudflare Access sign-in (see [viewer.md](../docs/viewer.md)).
+The page `/ui` and `GET /ui/api/session`, which answers only `{authenticated}`, need neither.
 
 ## Record
 

@@ -108,7 +108,9 @@ const ago = ms => { const m = Math.floor((Date.now() - ms) / 60000);
 
 async function api(path, body) {
   const res = await fetch('/ui/api/' + path, { method: body ? 'POST' : 'GET',
-    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+    headers: { ...(token && { authorization: 'Bearer ' + token }), 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  // Without a valid sign-in, or once it has run out, the token still works.
+  if (res.status === 401) $('login').hidden = false;
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.status);
   return data;
@@ -479,10 +481,18 @@ async function run(task) {
   try { await task(); } catch (error) { $('error').textContent = '失敗しました: ' + error.message; }
 }
 
+async function enter() { await refresh(); $('token').value = ''; $('login').hidden = true; $('app').hidden = false; }
+// Signed in through Cloudflare Access, the list opens at once. In every other case the page asks for the token.
+async function start() {
+  let signedIn = false;
+  try { signedIn = (await api('session')).authenticated === true; } catch {}
+  if (signedIn) await run(enter);
+  if ($('app').hidden) $('login').hidden = false;
+}
 $('login').onsubmit = event => {
   event.preventDefault();
   token = $('token').value.trim();
-  run(async () => { await refresh(); $('token').value = ''; $('login').hidden = true; $('app').hidden = false; });
+  run(enter);
 };
 $('search').onsubmit = event => { event.preventDefault(); clearTimeout(typing); run(loadList); };
 for (const [id, load, current] of [['more', loadList, () => seq], ['viewMore', loadView, () => viewSeq]]) {
@@ -553,12 +563,13 @@ $('pending').onclick = () => run(async () => {
   }
   await refresh();
 });
+start();
 `;
 
 const BODY = String.raw`
 <header><h1>tasu<span>kioku</span></h1><div id="stats" class="stats"></div><div id="error" role="alert"></div></header>
 <main>
-<form id="login" class="bar">
+<form id="login" class="bar" hidden>
   <input id="token" type="password" autocomplete="off" placeholder="mcp-token の中身" size="48" required>
   <button>開く</button>
   <span class="meta">鍵は保存しません。ページを閉じると消えます。</span>
