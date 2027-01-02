@@ -4,25 +4,32 @@ import { openLocalDb } from '../../agent/src/local-db.mjs';
 import { NO_REPO } from '../src/classify.mjs';
 import { titleGuesser } from '../src/guess.mjs';
 import { logTurn } from '../src/log.mjs';
-import { resolveProject, saveMemory, updateMemory } from '../src/store.mjs';
+import { deleteRecord, resolveProject, saveMemory, updateMemory } from '../src/store.mjs';
 import { syncBatch } from '../src/sync.mjs';
-import { importRecords } from '../src/transfer.mjs';
+import { exportRecords, importRecords } from '../src/transfer.mjs';
 import { UI_ROUTES } from '../src/ui.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const DAY = 86400000;
+const MIGRATIONS = fileURLToPath(new URL('../migrations', import.meta.url));
 
-// A database that keeps the text of every guess query in db.guessed.
-const fresh = t => {
+const tempDir = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-guess-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+// A database that keeps the text of every query in db.sqls.
+const fresh = (t, dir = tempDir(t)) => {
   const db = openLocalDb(dir);
-  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => db.close());
   const prepare = db.prepare;
-  db.guessed = [];
+  db.sqls = [];
   db.prepare = sql => {
-    if (sql.includes('WITH loose')) db.guessed.push(sql);
+    db.sqls.push(sql);
     return prepare(sql);
   };
   return db;
@@ -31,60 +38,190 @@ const get = async (db, route) => {
   const url = new URL('http://localhost/ui/api/' + route);
   return (await UI_ROUTES[`GET ${url.pathname}`](new Request(url), db)).json();
 };
-const post = async (db, name, body) => (await UI_ROUTES[`POST /ui/api/${name}`](
+const post = async (db, name, body = {}) => (await UI_ROUTES[`POST /ui/api/${name}`](
   new Request('http://localhost/ui/api/' + name, { method: 'POST', body: JSON.stringify(body) }), db)).json();
 const row = (n, repo, files = [], extra) => ({ ext_id: 'g' + n, kind: 'turn', title: 'row ' + n, body: 'x', category: 'tech', repo,
   files: JSON.stringify(files), occurred_at: Date.now() - DAY / 2 + n, ...extra });
 const titles = data => data.items.map(i => i.title);
+// The guess columns as they are stored, by title.
+const stored = async db => Object.fromEntries((await db.prepare('SELECT title, repo_guess, repo_guess_source FROM records WHERE deleted = 0').all()).results
+  .map(r => [r.title, [r.repo_guess, r.repo_guess_source]]));
+// What SQLite reads for a query, one line per table.
+const plan = async (db, sql) => (await db.prepare('EXPLAIN QUERY PLAN ' + sql).all()).results.map(r => r.detail);
+const forget = db => db.prepare('UPDATE records SET repo_guess = NULL, repo_guess_source = NULL').run();
 
-test('pages, searches and requests at the same time share one set of guesses', async t => {
-  const db = fresh(t);
-  for (let i = 0; i < 3; i += 1) await importRecords(db, { records: Array.from({ length: 20 }, (_, n) => row(i * 20 + n, null, ['C:/w/repos/alpha/a.js'])) });
-  const [first, counted, stats] = await Promise.all([get(db, 'records?repo=alpha'), get(db, 'records?repo=alpha&by_repo=1'), get(db, 'stats')]);
-  assert.deepEqual(counted.repos, [{ name: 'alpha', count: 60 }]);
-  assert.equal(stats.guessed, 60);
-  const second = await get(db, 'records?repo=alpha&before=' + encodeURIComponent(first.next));
-  assert.equal(new Set([...titles(first), ...titles(second)]).size, 60);
-  assert.equal((await get(db, 'records?repo=alpha&q=row')).items.length, 50);
-  assert.equal(db.guessed.length, 1);
-});
-
-test('every write that may change a guess drops the kept ones', async t => {
+test('every way to write a record stores its guess', async t => {
   const db = fresh(t);
   const project = await resolveProject(db, 'local:repos');
-  const count = async () => (await get(db, 'stats')).guessed;
-  assert.equal(await count(), 0);
-  await importRecords(db, { records: [row(1, null, ['C:/w/repos/alpha/a.js']), row(2, 'beta', [], { session: 's' }), row(3, null, [], { session: 's' })] });
-  assert.equal(await count(), 2, 'import');
-  const { items } = await get(db, 'records?repo=alpha');
-  await post(db, 'delete', { ref: items[0].ref });
-  assert.equal(await count(), 1, 'delete');
+  await importRecords(db, { records: [row(1, null, ['C:/w/repos/alpha/a.js']), row(2, 'beta', [], { session: 's' }), row(3, null, [], { session: 's' }), row(4, null)] });
+  assert.deepEqual(await stored(db), { 'row 1': ['alpha', 'path'], 'row 2': [null, null], 'row 3': ['beta', 'session'], 'row 4': ['', null] }, 'import');
+
   // A project called 'repos' takes no repository from a relative path, so a guess is left to make.
   await logTurn(db, { project: 'local:repos', request: 'fix the build', result: 'fixed', files: ['beta/a.js'] });
-  assert.equal(await count(), 2, 'log');
+  assert.deepEqual((await stored(db))['fix the build'], ['beta', 'path'], 'log');
+
   const turn = { id: 'x1', project_id: project, content_hash: 'h', occurred_at: Date.now(), request: 'sync it', files: ['beta/b.js'] };
   await syncBatch(db, { source: 'test', device: 'pc', turns: [turn] });
-  assert.equal(await count(), 3, 'sync');
-  // With nothing left to classify, this stores the repository of the session.
-  assert.equal((await post(db, 'reindex', {})).done, 0);
-  assert.equal(await count(), 2, 'reindex');
+  assert.deepEqual((await stored(db))['sync it'], ['beta', 'path'], 'sync');
+  await syncBatch(db, { source: 'test', device: 'pc', turns: [{ ...turn, content_hash: 'h2', files: [] }] });
+  assert.deepEqual((await stored(db))['sync it'], ['', null], 'a changed record is guessed again');
+
+  const { ref, version } = await saveMemory(db, { title: 'tasukioku の設計', body: 'x' });
+  assert.deepEqual((await stored(db))['tasukioku の設計'], ['tasukioku', 'title'], 'save');
+  await updateMemory(db, { ref, base_version: version, title: '設計' });
+  assert.deepEqual((await stored(db))['設計'], ['', null], 'update');
+  await updateMemory(db, { ref, base_version: version + 1, title: 'tasukioku の家計', body: '貯金' });
+  assert.deepEqual((await stored(db))['tasukioku の家計'], ['', null], 'the title of a private record is not used');
+
+  await deleteRecord(db, 't2');
+  assert.deepEqual((await stored(db))['row 3'], ['', null], 'a deletion takes its vote from the session');
 });
 
-test('kept guesses expire, as another isolate cannot drop them', async t => {
+test('a later record of a session changes the guesses of the earlier ones', async t => {
+  const db = fresh(t);
+  const s = { session: 's' };
+  await importRecords(db, { records: [row(1, null, [], s)] });
+  assert.deepEqual((await stored(db))['row 1'], ['', null]);
+  await importRecords(db, { records: [row(2, 'alpha', [], s)] });
+  assert.deepEqual((await stored(db))['row 1'], ['alpha', 'session']);
+  await importRecords(db, { records: [row(3, 'beta', [], s)] });
+  assert.deepEqual((await stored(db))['row 1'], ['', null], 'one of two is not clear');
+});
+
+test('the viewer only reads stored guesses, through their index', async t => {
+  const db = fresh(t);
+  for (let i = 0; i < 3; i += 1) await importRecords(db, { records: Array.from({ length: 20 }, (_, n) => row(i * 20 + n, null, ['C:/w/repos/alpha/a.js'], { session: 's' })) });
+  db.sqls.length = 0;
+  const first = await get(db, 'records?repo=alpha');
+  const second = await get(db, 'records?repo=alpha&before=' + encodeURIComponent(first.next));
+  assert.equal(new Set([...titles(first), ...titles(second)]).size, 60);
+  assert.deepEqual((await get(db, 'records?repo=alpha&by_repo=1')).repos, [{ name: 'alpha', count: 60 }]);
+  assert.equal((await get(db, 'records?repo=alpha&q=row')).items.length, 50);
+  assert.equal((await get(db, 'stats')).guessed, 60);
+  await get(db, 'sessions');
+  await get(db, 'record?ref=' + first.items[0].ref);
+  assert.ok(db.sqls.length > 0);
+  assert.ok(!db.sqls.some(sql => /WITH loose|^\s*(UPDATE|INSERT)/.test(sql)), 'nothing is guessed or written');
+
+  const plans = async route => {
+    db.sqls.length = 0;
+    await get(db, route);
+    return Promise.all(db.sqls.filter(sql => sql.includes('ORDER BY r.occurred_at DESC')).map(sql => plan(db, sql)));
+  };
+  // Found by index and already in order, so a page stops after its 50 rows.
+  const [named, guessed] = await plans('records?repo=alpha');
+  assert.ok(named.some(line => /^SEARCH r .*records_by_repo/.test(line)), named.join('\n'));
+  const none = await plans('records?repo=' + encodeURIComponent(NO_REPO));
+  assert.equal(none.length, 1);
+  for (const lines of [guessed, none[0]]) {
+    assert.ok(lines.some(line => /^SEARCH r .*records_by_guess/.test(line)), lines.join('\n'));
+    assert.ok(!lines.some(line => line.includes('TEMP B-TREE')), lines.join('\n'));
+  }
+  for (const lines of await plans('records?session=s&repo=alpha')) assert.ok(lines.some(line => /^SEARCH r .*records_by_session/.test(line)), lines.join('\n'));
+});
+
+test('a write does not read every record', async t => {
+  const db = fresh(t);
+  const project = await resolveProject(db, 'local:repos');
+  await importRecords(db, { records: [row(1, 'alpha', [], { session: 's' }), row(2, null, [], { session: 's' })] });
+  await syncBatch(db, { source: 'test', device: 'pc', turns: [{ id: 'x', project_id: project, content_hash: 'h', occurred_at: Date.now(), request: 'sync it', session: 's2' }] });
+  await logTurn(db, { project: 'local:repos', request: 'log it', result: 'done' });
+  const { ref, version } = await saveMemory(db, { title: 'note', body: 'x' });
+  await updateMemory(db, { ref, base_version: version, title: 'renamed' });
+  await deleteRecord(db, 't1');
+  const sqls = [...new Set(db.sqls)].filter(sql => /\brecords\b/.test(sql));
+  assert.ok(sqls.some(sql => sql.includes('WITH loose')));
+  // Neither a scan nor a search by 'deleted' alone, which finds every record too.
+  for (const sql of sqls) for (const line of await plan(db, sql)) assert.ok(!/^SCAN (records|r)\b|\(deleted=\?\)/.test(line), line + '\n' + sql);
+});
+
+test('older records are guessed in batches, on request only', async t => {
+  const db = fresh(t);
+  for (let i = 0; i < 7; i += 1) {
+    await importRecords(db, { records: Array.from({ length: 20 }, (_, n) => row(i * 20 + n, null, n ? ['C:/w/repos/alpha/a.js'] : [])) });
+  }
+  await forget(db);
+  const left = async () => { const { guessed, unguessed } = await get(db, 'stats'); return [guessed, unguessed]; };
+  assert.equal((await get(db, 'records?repo=alpha')).items.length, 0);
+  assert.equal((await get(db, 'records?repo=' + encodeURIComponent(NO_REPO))).items.length, 50, 'shown without a repository until then');
+  assert.deepEqual(await left(), [0, 140], 'reading guesses nothing');
+  assert.deepEqual(await post(db, 'reindex'), { done: 100, guessed: 100 });
+  assert.deepEqual(await left(), [95, 40], 'the latest first');
+  assert.deepEqual(await post(db, 'reindex'), { done: 40, guessed: 40 });
+  assert.deepEqual(await left(), [133, 0]);
+  assert.deepEqual(await post(db, 'reindex'), { done: 0, guessed: 0 }, 'a record without a guess is not tried again');
+});
+
+test('an unclassified record is classified before it is guessed', async t => {
+  const db = fresh(t);
+  await importRecords(db, { records: [row(1, null, [], { title: 'tasukioku の家計', body: '貯金', category: null })] });
+  assert.deepEqual(await post(db, 'reindex'), { done: 1, guessed: 0 });
+  assert.deepEqual(await post(db, 'reindex'), { done: 1, guessed: 1 });
+  const [item] = (await get(db, 'records')).items;
+  assert.deepEqual([item.category, item.repo, item.repo_guess], ['money', null, undefined]);
+});
+
+test('guessing again uses repositories that became known later, and writes only changes', async t => {
+  const db = fresh(t);
+  await importRecords(db, { records: [row(1, null, ['alpha/a.js'])] });
+  await importRecords(db, { records: [row(2, 'alpha')] });
+  assert.deepEqual((await stored(db))['row 1'], ['', null]);
+  assert.deepEqual(await post(db, 'reguess', { after: 0 }), { done: 1, next: null });
+  assert.deepEqual((await stored(db))['row 1'], ['alpha', 'path']);
+  db.sqls.length = 0;
+  await post(db, 'reguess', { after: 0 });
+  assert.ok(!db.sqls.some(sql => sql.startsWith('UPDATE')));
+
+  for (let i = 1; i <= 6; i += 1) await importRecords(db, { records: Array.from({ length: 20 }, (_, n) => row(i * 20 + n, null)) });
+  const page = await post(db, 'reguess', { after: 0 });
+  assert.equal(page.done, 100);
+  assert.deepEqual(await post(db, 'reguess', { after: page.next }), { done: 21, next: null });
+});
+
+test('a record is saved even if its guess fails, and is guessed later', async t => {
+  const db = fresh(t);
+  t.mock.method(console, 'error', () => {});
+  const { prepare } = db;
+  db.prepare = sql => {
+    if (sql.includes('WITH loose')) throw new Error('no database');
+    return prepare(sql);
+  };
+  await saveMemory(db, { title: 'tasukioku の設計', body: 'x' });
+  db.prepare = prepare;
+  assert.deepEqual(await stored(db), { 'tasukioku の設計': [null, null] });
+  assert.equal((await post(db, 'reindex')).done, 1);
+  assert.deepEqual(await stored(db), { 'tasukioku の設計': ['tasukioku', 'title'] });
+});
+
+test('guesses are not exported', async t => {
   const db = fresh(t);
   await importRecords(db, { records: [row(1, null, ['C:/w/repos/alpha/a.js'])] });
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  assert.equal((await get(db, 'stats')).guessed, 1);
-  // Written past the Worker code, like a write from another isolate.
-  await db.prepare("UPDATE records SET files = '[]'").run();
-  t.mock.timers.tick(59000);
-  assert.equal((await get(db, 'stats')).guessed, 1);
-  t.mock.timers.tick(2000);
-  assert.equal((await get(db, 'stats')).guessed, 0);
-  assert.equal(db.guessed.length, 2);
+  const { records: [record] } = await exportRecords(db);
+  assert.equal(record.repo, null);
+  assert.ok(!('repo_guess' in record) && !('repo_guess_source' in record));
 });
 
-test('a session or a period limits the records read, not what the guesses are based on', async t => {
+test('a database from before the guess columns is upgraded, and its records wait to be guessed', async t => {
+  const dir = tempDir(t);
+  const old = new DatabaseSync(path.join(dir, 'memory.db'));
+  old.exec('CREATE TABLE _migrations (name TEXT PRIMARY KEY)');
+  for (const name of fs.readdirSync(MIGRATIONS).filter(n => n.endsWith('.sql') && n < '0005').sort()) {
+    old.exec(fs.readFileSync(path.join(MIGRATIONS, name), 'utf8'));
+    old.prepare('INSERT INTO _migrations (name) VALUES (?)').run(name);
+  }
+  old.prepare("INSERT INTO records (kind, title, body, category, files, occurred_at) VALUES ('turn', 'old', 'x', 'tech', ?, 1)").run('["C:/w/repos/alpha/a.js"]');
+  old.close();
+
+  const db = fresh(t, dir);
+  assert.deepEqual(await stored(db), { old: [null, null] });
+  assert.equal((await get(db, 'stats')).unguessed, 1);
+  assert.equal((await get(db, 'records')).items[0].repo, null);
+  assert.equal((await post(db, 'reindex')).done, 1);
+  const [item] = (await get(db, 'records?repo=alpha')).items;
+  assert.deepEqual([item.title, item.repo, item.repo_guess], ['old', 'alpha', 'path']);
+});
+
+test('a period limits the records shown, not what the guesses are based on', async t => {
   const db = fresh(t);
   const old = { session: 's', occurred_at: Date.now() - 20 * DAY };
   await importRecords(db, { records: [row(1, 'alpha', [], old), row(2, 'alpha', [], old), row(3, null, [], old), row(4, null, [], { session: 's' }),
@@ -92,40 +229,7 @@ test('a session or a period limits the records read, not what the guesses are ba
   const week = 'records?days=7&repo=';
   assert.deepEqual(titles(await get(db, week + 'alpha')), ['row 6', 'row 4'], 'older records of the session still decide');
   assert.deepEqual(titles(await get(db, week + encodeURIComponent(NO_REPO))), ['row 7']);
-  assert.equal(db.guessed.length, 1);
-  assert.match(db.guessed[0], /AND occurred_at >= \?/);
   assert.deepEqual(titles(await get(db, 'records?session=s&repo=alpha')), ['row 4', 'row 3', 'row 2', 'row 1']);
-  assert.equal(db.guessed.length, 2);
-  assert.match(db.guessed[1], /AND session = \?/);
-
-  // The guesses for all records cover every search, and give the same answer.
-  const limited = await get(db, week + 'alpha&by_repo=1');
-  await get(db, 'stats');
-  assert.deepEqual(await get(db, week + 'alpha&by_repo=1'), limited);
-  assert.equal(db.guessed.length, 3);
-});
-
-test('a request does not wait for guesses that never come, and a failure is not kept', async t => {
-  const db = fresh(t);
-  await importRecords(db, { records: [row(1, null, ['C:/w/repos/alpha/a.js'])] });
-  const { prepare } = db;
-  const replace = all => {
-    db.prepare = sql => {
-      if (!sql.includes('WITH loose')) return prepare(sql);
-      db.prepare = prepare;
-      const statement = { bind: () => statement, all };
-      return statement;
-    };
-  };
-  replace(() => new Promise(() => {}));
-  // Like a request whose client went away: its query never answers.
-  get(db, 'records?repo=alpha');
-  assert.deepEqual(titles(await get(db, 'records?repo=alpha')), ['row 1']);
-
-  await importRecords(db, { records: [row(2, null, ['C:/w/repos/alpha/b.js'])] });
-  replace(async () => { throw new Error('no database'); });
-  await assert.rejects(get(db, 'records?repo=alpha'), /no database/);
-  assert.deepEqual(titles(await get(db, 'records?repo=alpha')), ['row 2', 'row 1']);
 });
 
 test('a title names a repository only when the name is distinctive and the only one', () => {
@@ -160,9 +264,9 @@ test('a title is used after paths and the session, and counts and filters like t
     // Paths that disagree, two names, a name only in the body, and a title that is held back.
     [null, undefined], [null, undefined], [null, undefined], [null, undefined], ['tasukioku', 'title']];
   const shown = data => [...data.items].reverse().map(i => [i.repo, i.repo_guess]);
-  // First a page that guesses only for its own records, then one that uses the kept guesses.
   const plain = await get(db, 'records');
   assert.deepEqual(shown(plain), expected);
+  assert.ok(plain.items.every(i => !('repo_guess_source' in i)));
   const counted = await get(db, 'records?by_repo=1');
   assert.deepEqual(shown(counted), expected);
 
@@ -178,14 +282,4 @@ test('a title is used after paths and the session, and counts and filters like t
   assert.deepEqual([detail.repo, detail.repo_guess], ['tasukioku', 'title']);
   const session = (await get(db, 'sessions')).items.find(i => i.session === 'alone');
   assert.deepEqual([session.repos, session.guessed_repos], [[], ['tasukioku']]);
-});
-
-test('saving or renaming a note drops the kept guesses', async t => {
-  const db = fresh(t);
-  const count = async () => (await get(db, 'stats')).guessed;
-  assert.equal(await count(), 0);
-  const { ref, version } = await saveMemory(db, { title: 'tasukioku の設計', body: 'x' });
-  assert.equal(await count(), 1);
-  await updateMemory(db, { ref, base_version: version, title: '設計' });
-  assert.equal(await count(), 0);
 });

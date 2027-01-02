@@ -1,5 +1,5 @@
 import { categorize, inferRepo } from './classify.mjs';
-import { dropGuesses } from './guess.mjs';
+import { updateGuesses } from './guess.mjs';
 import { shareRepos } from './ui.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { HttpError, text } from './http.mjs';
@@ -57,7 +57,8 @@ function write(db, r, meta) {
     ON CONFLICT(kind, ext_id) DO UPDATE SET title = excluded.title, body = excluded.body, result = excluded.result,
       next_steps = excluded.next_steps, content_hash = excluded.content_hash, occurred_at = excluded.occurred_at,
       tok_title = excluded.tok_title, tok_body = excluded.tok_body, type = excluded.type, session = excluded.session,
-      tool = excluded.tool, files = excluded.files, repo = excluded.repo, category = excluded.category, version = version + 1
+      tool = excluded.tool, files = excluded.files, repo = excluded.repo, category = excluded.category,
+      repo_guess = NULL, repo_guess_source = NULL, version = version + 1
     WHERE records.deleted = 0`)
     .bind(r.id, r.kind, r.projectId, r.title, r.body, r.result, r.next, meta.source, meta.device,
       r.hash, r.at, tokenize(r.title), tokenize([r.body, ...r.files].join('\n')), r.type, r.session, r.tool, JSON.stringify(r.files),
@@ -90,14 +91,11 @@ export async function syncBatch(db, payload) {
   });
   // A storage failure throws, so the client keeps the data and retries the whole batch.
   if (writes.length) {
-    try {
-      await db.batch(writes);
-      const sessions = [...new Set(records.map(r => r.session).filter(Boolean))];
-      if (sessions.length) await shareRepos(db, sessions);
-    } finally {
-      // Also when only the second step fails, as the records are stored by then.
-      dropGuesses(db);
-    }
+    await db.batch(writes);
+    const sessions = [...new Set(records.map(r => r.session).filter(Boolean))];
+    if (sessions.length) await shareRepos(db, sessions);
+    // Only the written records: a session with a stored repository has just shared it, so none of its records needs a guess.
+    await updateGuesses(db, { extIds: records.map(r => r.id) });
   }
   return { results };
 }

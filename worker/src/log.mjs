@@ -3,7 +3,7 @@
 import { maskPatterns } from '../../spec/mask.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo } from './classify.mjs';
-import { dropGuesses } from './guess.mjs';
+import { updateGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS, projectId } from './store.mjs';
 
@@ -48,7 +48,7 @@ export async function logTurn(db, args) {
       JSON.stringify(files), inferRepo(files, key), categorize(title, body))
     .first();
   if (added) {
-    dropGuesses(db);
+    await updateGuesses(db, { refs: [added.ref] });
     return { ref: `t${added.ref}`, status: 'recorded' };
   }
   const before = await db.prepare(`SELECT ref, deleted FROM records WHERE kind = 'turn' AND ext_id = ?`).bind(id).first();
