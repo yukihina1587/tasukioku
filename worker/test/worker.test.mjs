@@ -251,3 +251,104 @@ test('bodies fetched by an agent are counted, what a person views is not', async
   const after = await (await call('/ui/api/stats', 'mcp-t')).json();
   assert.ok(!after.opened.top.some(i => i.ref === ref));
 });
+
+const ui = async path => {
+  const response = await call('/ui/api/' + path, 'mcp-t');
+  assert.equal(response.status, 200, path);
+  return response.json();
+};
+
+test('the daily chart has 30 days in the time zone of the viewer', async () => {
+  assert.equal((await call('/ui/api/activity', '')).status, 401);
+  const id = await project('local:activity');
+  const before = (await ui('activity')).days;
+  assert.equal(before.length, 30);
+  const day = 86400000;
+  // Noon three days ago in UTC is already the next day 14 hours further east.
+  const noon = Math.floor(Date.now() / day) * day - 3 * day + day / 2;
+  await send([
+    { id: 'ac1', project_id: id, content_hash: 'h', occurred_at: noon, title: 'chart one' },
+    { id: 'ac2', project_id: id, content_hash: 'h', occurred_at: noon - 60 * day, title: 'too old for the chart' },
+  ]);
+  const key = ms => new Date(ms).toISOString().slice(0, 10);
+  const count = (days, name) => days.find(d => d.day === name).count;
+  const total = days => days.reduce((n, d) => n + d.count, 0);
+  const utc = (await ui('activity')).days;
+  assert.equal(count(utc, key(noon)), count(before, key(noon)) + 1);
+  assert.equal(total(utc), total(before) + 1, 'older records are left out');
+  const east = (await ui('activity?tz=840')).days;
+  assert.equal(count(east, key(noon + day)), 1);
+  assert.equal(count(east, key(noon)), 0);
+  assert.deepEqual((await ui('activity?tz=99999')).days, utc, 'an impossible zone is ignored');
+  assert.deepEqual((await ui('activity?tz=x')).days, utc);
+});
+
+test('sessions are listed with their count, tools and first request, in pages', async () => {
+  assert.equal((await call('/ui/api/sessions', '')).status, 401);
+  const id = await project('local:sessions');
+  const at = Date.now() + 60000;
+  const row = (name, extra) => ({ id: name, project_id: id, content_hash: 'h', occurred_at: at, ...extra });
+  await send([row('s1', { title: 'a finding comes first', session: 'sess:a', tool: 'codex' })], [
+    row('s2', { request: 'build the tabs', session: 'sess:a', tool: 'claude', occurred_at: at + 1, files: ['C:/w/repos/beta/src/p.mjs'] }),
+    row('s3', { request: 'and the chart', session: 'sess:a', tool: 'claude', occurred_at: at + 2 }),
+    row('s4', { request: '家計と貯金の相談', session: 'sess:b', occurred_at: at + 3 }),
+  ]);
+  const { items } = await ui('sessions');
+  assert.deepEqual(items.slice(0, 2).map(i => i.session), ['sess:b', 'sess:a'], 'latest first');
+  assert.equal(items[0].private, true);
+  const a = items[1];
+  assert.deepEqual([a.count, a.first_at, a.last_at, a.title, a.private], [3, at, at + 2, 'build the tabs', false]);
+  assert.deepEqual([a.tools.sort(), a.repos], [['claude', 'codex'], ['beta']]);
+
+  // More than one page, all at the same time, so that the cursor has to use the name as well.
+  for (let i = 0; i < 3; i += 1) {
+    await send(Array.from({ length: 20 }, (_, n) => row(`sp${i}-${n}`, { title: 'page', session: `page:${i}-${n}`, occurred_at: at + 10 })));
+  }
+  const seen = [];
+  let next = '';
+  do {
+    const page = await ui('sessions?before=' + encodeURIComponent(next));
+    seen.push(...page.items.map(i => i.session));
+    next = page.next;
+  } while (next);
+  assert.equal(new Set(seen).size, seen.length, 'no session twice');
+  assert.equal(seen.filter(name => name.startsWith('page:')).length, 60);
+  assert.ok(seen.includes('sess:a'));
+});
+
+test('records can be limited to those with next steps', async () => {
+  const id = await project('local:steps');
+  const turn = (n, extra) => ({ id: 'ns' + n, project_id: id, content_hash: 'h', occurred_at: Date.now() - 60000 + n * 1000, request: 'step ' + n, ...extra });
+  await send([], [turn(1, { next_steps: 'write the docs' }), turn(2), turn(3, { next_steps: 'x'.repeat(700) })]);
+  const { items } = await ui('records?project=local:steps&next_steps=1');
+  assert.deepEqual(items.map(i => i.title), ['step 3', 'step 1']);
+  assert.equal(items[1].next_steps, 'write the docs');
+  assert.equal(items[0].next_steps, 'x'.repeat(600) + '…');
+  const all = (await ui('records?project=local:steps')).items;
+  assert.equal(all.length, 3);
+  assert.ok(!('next_steps' in all[0]), 'the plain list stays as it was');
+});
+
+test('settled cautions can be left out of the records', async () => {
+  const id = await project('local:open-cautions');
+  const other = await project('local:other-cautions');
+  const at = Date.now() - 60000;
+  const finding = (n, type, title, project_id = id) => ({ id: 'oc' + n, project_id, content_hash: 'h', occurred_at: at + n, type, title });
+  await send([
+    finding(1, 'caution', 'settled'), finding(2, 'resolved', 'settled'),
+    finding(3, 'resolved', 'came back'), finding(4, 'caution', 'came back'),
+    finding(5, 'caution', 'still open'), finding(6, 'resolved', 'still open', other),
+  ]);
+  const titles = async extra => (await ui('records?project=local:open-cautions&type=caution' + extra)).items.map(i => i.title);
+  assert.deepEqual(await titles('&unresolved=1'), ['still open', 'came back']);
+  assert.deepEqual(await titles(''), ['still open', 'came back', 'settled']);
+  assert.deepEqual(await titles('&unresolved=1&q=still'), ['still open']);
+});
+
+test('the page has every tab and writes no HTML', async () => {
+  const html = await (await call('/ui', '')).text();
+  for (const name of ['記録', '統計', 'セッション', '決定事項', '次の一手', '注意', 'プロジェクト']) assert.match(html, new RegExp(`role="tab"[^>]*>${name}<`));
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|localStorage|sessionStorage/.test(html));
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+  assert.doesNotThrow(() => new Function(script));
+});

@@ -29,6 +29,30 @@ button { cursor:pointer; }
 @media (max-width:640px) { .groups { grid-template-columns:minmax(0,1fr); } input[size] { width:100%; } }
 .chip, .badge, .item { max-width:100%; overflow-wrap:anywhere; }
 .meta { color:var(--dim); font-size:12px; }
+.tabs { position:sticky; top:0; z-index:1; display:flex; gap:2px; overflow-x:auto; background:var(--bg); border-bottom:1px solid var(--line); }
+.tabs button { flex:none; white-space:nowrap; background:none; border:0; border-bottom:3px solid transparent; border-radius:0; padding:8px 12px; color:var(--dim); }
+.tabs button[aria-selected=true] { color:var(--ink); border-color:var(--accent); font-weight:700; }
+.tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:8px 0; }
+.head h2 { flex:1; margin:0; font-size:17px; }
+.head button { flex:none; }
+.active { scroll-margin-top:56px; }
+.tiles { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; margin:12px 0; }
+.tiles b { display:block; font-size:24px; line-height:1.3; overflow-wrap:anywhere; }
+.chart { display:flex; gap:2px; height:150px; margin-top:8px; border-bottom:1px solid var(--dim); }
+.col { flex:1; min-width:0; display:flex; align-items:flex-end; }
+.col div { width:100%; background:var(--accent); border-radius:3px 3px 0 0; }
+.col.on { background:var(--line); }
+.axis { display:flex; justify-content:space-between; }
+.days { columns:140px; margin:6px 0 0; padding:0; list-style:none; }
+.share { display:block; width:100%; margin:4px 0; padding:4px 0; text-align:left; background:none; border:0; }
+button.share:hover .name { color:var(--accent); text-decoration:underline; }
+.share .line { display:flex; justify-content:space-between; gap:10px; }
+.share .name { min-width:0; overflow-wrap:anywhere; }
+.share .value { flex:none; color:var(--dim); }
+.track { display:block; height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
+.fill { display:block; height:100%; min-width:2px; background:var(--accent); border-radius:4px; }
+.steps { margin:4px 0; padding-left:10px; border-left:2px solid var(--accent); white-space:pre-wrap; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 dialog { width:min(800px, 92vw); color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
 `;
@@ -46,13 +70,16 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const label = name => Object.hasOwn(LABELS, name) ? LABELS[name] : name;
 // Repository, tool and project names are shown as they are.
 const TRANSLATED = ['category', 'kind', 'type'];
+const shown = (group, name) => TRANSLATED.includes(group) || name === '-' ? label(name) : name;
 let query = new URLSearchParams();
 let period = '';
 let session = '';
-let lastDay = '';
+let latest = null;
+let tab = 'records';
+let viewSeq = 0;
+let viewNext = null;
 let seq = 0;
 let typing;
-let busy = false;
 const when = ms => new Date(ms).toLocaleString('ja-JP');
 const dayKey = ms => new Date(ms).toLocaleDateString('ja-JP');
 const ago = ms => { const m = Math.floor((Date.now() - ms) / 60000);
@@ -69,7 +96,7 @@ async function api(path, body) {
 }
 
 async function loadStats() {
-  const stats = await api('stats');
+  const stats = latest = await api('stats');
   if (stats.counts) $('stats').textContent = '';
   if (stats.counts) for (const [n, text] of [[stats.counts.total, '件の記録'], [stats.counts.today ?? 0, '件（24時間）'], [stats.counts.week ?? 0, '件（7日）']]) {
     const b = el('b', String(n)); $('stats').append(b, ' ' + text + '　');
@@ -80,8 +107,7 @@ async function loadStats() {
     const card = el('section', null, 'card');
     card.append(el('strong', TITLES[name]), el('br'));
     for (const row of stats[name]) {
-      const shown = TRANSLATED.includes(name) || row.name === '-' ? label(row.name) : row.name;
-      const chip = el('button', shown + ' ' + row.count, 'chip' + (chosen[name] === row.name ? ' on' : ''));
+      const chip = el('button', shown(name, row.name) + ' ' + row.count, 'chip' + (chosen[name] === row.name ? ' on' : ''));
       chip.dataset.group = name; chip.dataset.name = row.name;
       chip.onclick = () => {
         chosen[name] = chosen[name] === row.name ? '' : row.name;
@@ -95,24 +121,50 @@ async function loadStats() {
   }));
 }
 
+const hidden = row => row.private && !$('reveal').checked;
+const titleOf = row => hidden(row) ? '（' + label(row.category) + 'の記録。題名は伏せています）' : row.title;
+
 function item(row) {
   const button = el('button', null, 'item card');
-  const hide = row.private && !$('reveal').checked;
+  button.dataset.ref = row.ref;
   const badges = el('div');
   for (const [text, cls] of [[row.tool, 'badge tool'], [label(row.kind), 'badge'], [row.type && label(row.type), 'badge'], [row.repo, 'badge']])
     if (text) badges.append(el('span', text, cls));
   button.append(badges);
-  button.append(el('div', hide ? '（' + label(row.category) + 'の記録。題名は伏せています）' : row.title, 'title'));
+  button.append(el('div', titleOf(row), 'title'));
+  // Next steps say as much as the title, so they are held back with it.
+  if (row.next_steps && !hidden(row)) button.append(el('div', row.next_steps, 'steps'));
   button.append(el('div', [ago(row.occurred_at), when(row.occurred_at), row.device, row.ref].filter(Boolean).join(' ・ '), 'meta'));
-  button.onclick = () => run(() => open(row.ref, button));
+  button.onclick = () => run(() => open(row.ref));
   return button;
+}
+
+function sessionItem(row) {
+  const button = el('button', null, 'item card');
+  const badges = el('div');
+  for (const name of row.tools) badges.append(el('span', name, 'badge tool'));
+  for (const name of row.repos) badges.append(el('span', name, 'badge'));
+  button.append(badges, el('div', titleOf(row) || '（題名なし）', 'title'),
+    el('div', [row.count + '件', ago(row.last_at), when(row.first_at) + ' 〜 ' + when(row.last_at)].join(' ・ '), 'meta'));
+  button.onclick = () => showRecords({}, row.session);
+  return button;
+}
+
+// Rows under a heading per day. The last heading is kept on the box, so that the next page continues it.
+function clearRows(box) { box.replaceChildren(); box.dataset.day = ''; }
+function addRows(box, rows, make = item) {
+  for (const row of rows) {
+    const day = dayKey(row.occurred_at ?? row.last_at);
+    if (day !== box.dataset.day) { box.dataset.day = day; box.append(el('div', day, 'day')); }
+    box.append(make(row));
+  }
 }
 
 function activeBar() {
   const bar = $('active');
   bar.replaceChildren();
   const add = (text, clear) => { const chip = el('button', text + ' ×', 'chip on'); chip.onclick = () => { clear(); syncChosen(); run(loadList); }; bar.append(chip); };
-  for (const [name, value] of Object.entries(chosen)) if (value) add(TITLES[name] + ': ' + (TRANSLATED.includes(name) || value === '-' ? label(value) : value), () => { chosen[name] = ''; });
+  for (const [name, value] of Object.entries(chosen)) if (value) add(TITLES[name] + ': ' + shown(name, value), () => { chosen[name] = ''; });
   if (period) add('期間: ' + period + '日', () => { period = ''; syncPeriod(); });
   if (session) add('同じセッション', () => { session = ''; });
   if ($('q').value) add('検索: ' + $('q').value, () => { $('q').value = ''; });
@@ -140,17 +192,157 @@ async function loadList(more) {
   const data = await api('records?' + query + (more ? '&before=' + encodeURIComponent(next) : ''));
   if (mine !== seq) return;
   next = data.next;
-  if (!more) { $('list').replaceChildren(); lastDay = ''; }
-  for (const row of data.items) {
-    const day = dayKey(row.occurred_at);
-    if (day !== lastDay) { lastDay = day; $('list').append(el('div', day, 'day')); }
-    $('list').append(item(row));
-  }
+  if (!more) clearRows($('list'));
+  addRows($('list'), data.items);
   if (!more && !data.items.length) $('list').append(el('p', '該当する記録はありません。'));
   $('more').hidden = !next;
 }
 
-async function open(ref, row) {
+// Opens the records tab with only these filters.
+function showRecords(filter, name = '') {
+  clearTimeout(typing);
+  chosen = filter;
+  session = name;
+  period = '';
+  $('q').value = '';
+  syncChosen();
+  syncPeriod();
+  selectTab('records');
+  run(async () => {
+    await loadList();
+    if (tab === 'records') $('active').scrollIntoView();
+  });
+}
+
+// One bar of a share chart. Without a filter it is only text.
+function share(name, count, total, filter) {
+  const row = el(filter ? 'button' : 'div', null, 'share');
+  const line = el('span', null, 'line');
+  const percent = total ? count / total * 100 : 0;
+  line.append(el('span', name, 'name'), el('span', count + '件（' + (percent > 0 && percent < 1 ? '1%未満' : Math.round(percent) + '%') + '）', 'value'));
+  const track = el('span', null, 'track');
+  const fill = el('span', null, 'fill');
+  fill.style.width = Math.min(percent, 100) + '%';
+  track.append(fill);
+  row.append(line, track);
+  if (filter) row.onclick = () => showRecords(filter);
+  return row;
+}
+
+function shares(group, limit) {
+  const card = el('section', null, 'card');
+  card.append(el('strong', TITLES[group] + '別'));
+  const total = latest.counts.total;
+  const rows = latest[group].slice(0, limit);
+  for (const row of rows) card.append(share(shown(group, row.name), row.count, total, { [group]: row.name }));
+  const rest = total - rows.reduce((sum, row) => sum + row.count, 0);
+  if (rest > 0) card.append(share('そのほか', rest, total));
+  if (!total) card.append(el('p', '記録はありません。', 'meta'));
+  return card;
+}
+
+function grid(...cards) {
+  const box = el('div', null, 'groups');
+  box.append(...cards);
+  return box;
+}
+
+const shortDay = day => Number(day.slice(5, 7)) + '/' + Number(day.slice(8));
+
+function dayChart(days) {
+  const card = el('section', null, 'card');
+  const text = day => shortDay(day.day) + '　' + day.count + '件';
+  const most = Math.max(...days.map(day => day.count));
+  const picked = el('div', '最多 ' + most + '件／日。棒に触れると、その日の件数を表示します。', 'meta');
+  const chart = el('div', null, 'chart');
+  chart.setAttribute('role', 'img');
+  chart.setAttribute('aria-label', '日ごとの記録数（30日）。数値は下の一覧にあります。');
+  for (const day of days) {
+    const col = el('div', null, 'col');
+    const bar = el('div');
+    bar.style.height = most ? day.count / most * 100 + '%' : '0';
+    if (day.count) bar.style.minHeight = '2px';
+    col.append(bar);
+    col.onpointerenter = col.onclick = () => {
+      for (const other of chart.children) other.classList.toggle('on', other === col);
+      picked.textContent = text(day);
+    };
+    chart.append(col);
+  }
+  const axis = el('div', null, 'axis meta');
+  for (const day of [days[0], days[Math.floor(days.length / 2)], days.at(-1)]) axis.append(el('span', shortDay(day.day)));
+  const table = el('details');
+  const list = el('ul', null, 'days');
+  for (const day of [...days].reverse()) list.append(el('li', text(day)));
+  table.append(el('summary', '数値で見る'), list);
+  card.append(el('strong', '日ごとの記録数（30日）'), picked, chart, axis, table);
+  return card;
+}
+
+async function statsView() {
+  const { days } = await api('activity?tz=' + -new Date().getTimezoneOffset());
+  const tiles = el('div', null, 'tiles');
+  for (const [name, count] of [['全期間', latest.counts.total], ['7日', latest.counts.week ?? 0], ['30日', days.reduce((sum, day) => sum + day.count, 0)]]) {
+    const tile = el('div', name, 'card meta');
+    tile.append(el('b', String(count)));
+    tiles.append(tile);
+  }
+  return [tiles, dayChart(days), el('p', '割合は全期間の記録に対するものです。押すとその記録に絞り込みます。', 'meta'),
+    grid(shares('tool', 10), shares('category', 10), shares('repo', 10))];
+}
+
+// Every tab but the records tab. A view either draws itself or lists pages of rows.
+const VIEWS = {
+  stats: { title: '統計', note: '', render: statsView },
+  sessions: { title: 'セッション', note: '押すと、そのセッションの記録に絞り込みます。', path: () => 'sessions?', make: sessionItem },
+  decisions: { title: '決定事項', note: '種類が「決定」の記録です。', path: () => 'records?type=decision' },
+  steps: { title: '次の一手', note: '次にすることが書かれた記録です。', path: () => 'records?next_steps=1' },
+  cautions: { title: '注意', note: '種類が「注意」の記録です。', path: () => 'records?type=caution' + ($('unresolved').checked ? '&unresolved=1' : '') },
+  projects: { title: 'プロジェクト', note: '押すと、その記録に絞り込みます。', render: () => [grid(shares('project'), shares('repo'))] },
+};
+
+async function loadView(more) {
+  const view = VIEWS[tab];
+  const mine = ++viewSeq;
+  if (!more) { clearRows($('viewList')); viewNext = null; $('viewMore').hidden = true; }
+  $('viewNote').textContent = '読み込み中…';
+  try {
+    if (view.render) {
+      const nodes = await view.render();
+      if (mine === viewSeq) $('viewList').append(...nodes);
+      return;
+    }
+    const data = await api(view.path() + (more ? '&before=' + encodeURIComponent(viewNext) : ''));
+    if (mine !== viewSeq) return;
+    viewNext = data.next;
+    addRows($('viewList'), data.items, view.make);
+    if (!more && !data.items.length) $('viewList').append(el('p', '該当する記録はありません。'));
+    $('viewMore').hidden = !viewNext;
+  } finally {
+    if (mine === viewSeq) $('viewNote').textContent = view.note;
+  }
+}
+
+const tabs = [...document.querySelectorAll('[role=tab]')];
+function selectTab(name) {
+  tab = name;
+  // An answer for the tab that was left must not be drawn.
+  viewSeq += 1;
+  for (const button of tabs) {
+    const on = button.dataset.tab === name;
+    button.setAttribute('aria-selected', String(on));
+    button.tabIndex = on ? 0 : -1;
+    if (on) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  $('records').hidden = name !== 'records';
+  $('view').hidden = name === 'records';
+  if (name === 'records') return;
+  $('view').setAttribute('aria-labelledby', 'tab-' + name);
+  $('viewTitle').textContent = VIEWS[name].title;
+  $('unresolvedBox').hidden = name !== 'cautions';
+}
+
+async function open(ref) {
   const record = await api('record?ref=' + encodeURIComponent(ref));
   const box = $('detail');
   const meta = [when(record.occurred_at), record.repo, record.tool, record.device, ref, record.opened && 'AI が開いた回数 ' + record.opened].filter(Boolean).join(' ・ ');
@@ -163,20 +355,22 @@ async function open(ref, row) {
     if (!confirm('この記録を削除します。元に戻せません。')) return;
     await api('delete', { ref });
     box.close();
-    row.remove();
+    // The same record may be listed in the records tab and in another one.
+    for (const row of document.querySelectorAll('.item')) if (row.dataset.ref === ref) row.remove();
     await loadStats();
   });
   const buttons = [close, ' ', remove];
   if (record.session) {
     const same = el('button', '同じセッションの記録');
-    same.onclick = () => { chosen = {}; period = ''; $('q').value = ''; session = record.session; syncChosen(); syncPeriod(); box.close(); run(loadList); };
+    same.onclick = () => { box.close(); showRecords({}, record.session); };
     buttons.push(' ', same);
   }
   box.replaceChildren(...parts, ...buttons);
   box.showModal();
 }
 
-async function refresh() { await loadStats(); await loadList(); }
+async function reload() { await Promise.all([loadList(), tab !== 'records' && loadView()]); }
+async function refresh() { await loadStats(); await reload(); }
 
 async function run(task) {
   $('error').textContent = '';
@@ -189,16 +383,36 @@ $('login').onsubmit = event => {
   run(async () => { await refresh(); $('token').value = ''; $('login').hidden = true; $('app').hidden = false; });
 };
 $('search').onsubmit = event => { event.preventDefault(); clearTimeout(typing); run(loadList); };
-$('more').onclick = () => {
-  if (busy) return;
-  busy = true;
-  run(() => loadList(true)).finally(() => { busy = false; });
-};
+for (const [id, load] of [['more', loadList], ['viewMore', loadView]]) {
+  let busy = false;
+  $(id).onclick = () => {
+    if (busy) return;
+    busy = true;
+    run(() => load(true)).finally(() => { busy = false; });
+  };
+}
 $('reveal').onchange = () => {
-  // Private titles leave the screen at once, even if the reload fails.
-  if (!$('reveal').checked) $('list').replaceChildren();
-  run(loadList);
+  // Private titles leave every tab at once, even if the reload fails.
+  if (!$('reveal').checked) { clearRows($('list')); clearRows($('viewList')); }
+  run(reload);
 };
+for (const button of tabs) button.onclick = () => {
+  selectTab(button.dataset.tab);
+  if (tab !== 'records') run(loadView);
+};
+$('tabs').onkeydown = event => {
+  const at = tabs.indexOf(document.activeElement);
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: -1 }[event.key];
+  if (at < 0 || to === undefined) return;
+  event.preventDefault();
+  tabs.at(to % tabs.length).focus();
+};
+$('unresolved').onchange = () => run(loadView);
+// The counts are read again only on request; opening a tab uses the ones already here.
+$('viewRefresh').onclick = () => run(async () => {
+  if (VIEWS[tab].render) await loadStats();
+  if (tab !== 'records') await loadView();
+});
 $('clear').onclick = () => {
   clearTimeout(typing);
   chosen = {};
@@ -239,22 +453,45 @@ const BODY = String.raw`
   <span class="meta">鍵は保存しません。ページを閉じると消えます。</span>
 </form>
 <div id="app" hidden>
+  <div id="tabs" class="tabs" role="tablist" aria-label="表示の切り替え">
+    <button type="button" role="tab" id="tab-records" data-tab="records" aria-controls="records" aria-selected="true">記録</button>
+    <button type="button" role="tab" id="tab-stats" data-tab="stats" aria-controls="view" aria-selected="false" tabindex="-1">統計</button>
+    <button type="button" role="tab" id="tab-sessions" data-tab="sessions" aria-controls="view" aria-selected="false" tabindex="-1">セッション</button>
+    <button type="button" role="tab" id="tab-decisions" data-tab="decisions" aria-controls="view" aria-selected="false" tabindex="-1">決定事項</button>
+    <button type="button" role="tab" id="tab-steps" data-tab="steps" aria-controls="view" aria-selected="false" tabindex="-1">次の一手</button>
+    <button type="button" role="tab" id="tab-cautions" data-tab="cautions" aria-controls="view" aria-selected="false" tabindex="-1">注意</button>
+    <button type="button" role="tab" id="tab-projects" data-tab="projects" aria-controls="view" aria-selected="false" tabindex="-1">プロジェクト</button>
+  </div>
+  <div class="bar">
+    <label><input type="checkbox" id="reveal"> 私的な分類の題名を表示</label>
+    <button type="button" id="pending" hidden></button>
+  </div>
+  <div id="records" role="tabpanel" aria-labelledby="tab-records">
   <form id="search" class="bar">
     <input id="q" placeholder="検索" size="32"><button>検索</button>
     <button type="button" id="clear">絞り込みを解除</button>
-    <label><input type="checkbox" id="reveal"> 私的な分類の題名を表示</label>
-    <button type="button" id="pending" hidden></button>
   </form>
   <div class="bar period"><span class="meta">期間:</span>
     <button type="button" class="chip" data-days="1">24時間</button>
     <button type="button" class="chip" data-days="7">7日</button>
     <button type="button" class="chip" data-days="30">30日</button>
   </div>
-  <div id="active" class="active"></div>
   <div id="groups" class="groups"></div>
   <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。</p>
+  <div id="active" class="active"></div>
   <div id="list"></div>
   <button id="more" hidden>さらに表示</button>
+  </div>
+  <div id="view" role="tabpanel" hidden>
+    <div class="head">
+      <h2 id="viewTitle"></h2>
+      <label id="unresolvedBox" hidden><input type="checkbox" id="unresolved" checked> 解決済みを除く</label>
+      <button type="button" id="viewRefresh">更新</button>
+    </div>
+    <p id="viewNote" class="meta" role="status"></p>
+    <div id="viewList"></div>
+    <button type="button" id="viewMore" hidden>さらに表示</button>
+  </div>
 </div>
 <dialog id="detail"></dialog>
 </main>
