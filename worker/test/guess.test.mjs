@@ -193,6 +193,174 @@ test('a record is saved even if its guess fails, and is guessed later', async t 
   assert.deepEqual(await stored(db), { 'tasukioku の設計': ['tasukioku', 'title'] });
 });
 
+const STORING = "SET repo_guess = j.value ->> 'repo'";
+// Makes the queries that contain this text fail, until the function it gives is called.
+const breakOn = (db, part) => {
+  const { prepare } = db;
+  // Such a query fails only when it is run, so that a batch has already started.
+  db.prepare = sql => prepare(sql.includes(part) ? 'SELECT * FROM no_such_table' : sql);
+  return () => { db.prepare = prepare; };
+};
+// Runs a task once, right before guesses are stored: after they were worked out from what was read.
+const beforeStoring = (db, task) => {
+  const { prepare } = db;
+  const state = { ran: false };
+  db.prepare = sql => {
+    if (!sql.includes(STORING)) return prepare(sql);
+    return { bind: (...values) => ({ run: async () => {
+      db.prepare = prepare;
+      await task();
+      state.ran = true;
+      return prepare(sql).bind(...values).run();
+    } }) };
+  };
+  return state;
+};
+// The stored repositories of a session, by title.
+const repos = async (db, session) => Object.fromEntries((await db.prepare('SELECT title, repo FROM records WHERE deleted = 0 AND session = ?').bind(session).all()).results
+  .map(r => [r.title, r.repo]));
+
+// 'row 1' is the only record of the session 's' with a repository. LEAVING has the ways to take it out of there.
+const votedSession = db => importRecords(db, { records: [row(1, 'beta', [], { session: 's' }), row(2, null, [], { session: 's' }),
+  row(3, null, ['beta/a.js'], { session: 's' }), row(4, 'alpha', [], { session: 'other' }), row(5, null, [], { session: 'other' })] });
+const LEAVING = {
+  delete: db => deleteRecord(db, 't1'),
+  import: db => importRecords(db, { records: [row(1, 'beta', [], { session: 'elsewhere', occurred_at: Date.now() })] }),
+  sync: async db => syncBatch(db, { source: 'test', device: 'pc', turns: [{ id: 'g1', project_id: await resolveProject(db, 'local:repos'),
+    content_hash: 'moved', occurred_at: Date.now(), request: 'moved', session: 'elsewhere' }] }),
+};
+
+test('a session that loses a vote is guessed again, also when the record moves to another session', async t => {
+  for (const [name, leave] of Object.entries(LEAVING)) {
+    const db = fresh(t);
+    await votedSession(db);
+    assert.deepEqual((await stored(db))['row 2'], ['beta', 'session'], name);
+    await leave(db);
+    const after = await stored(db);
+    assert.deepEqual(after['row 2'], ['', null], name);
+    assert.deepEqual(after['row 5'], ['alpha', 'session'], `${name}: another session is left alone`);
+  }
+});
+
+test('a guess from former votes does not stay when guessing again fails', async t => {
+  t.mock.method(console, 'error', () => {});
+  for (const [name, leave] of Object.entries(LEAVING)) {
+    for (const part of ['WITH loose', STORING]) {
+      const db = fresh(t);
+      await votedSession(db);
+      const repair = breakOn(db, part);
+      await leave(db);
+      repair();
+      const after = await stored(db);
+      assert.deepEqual(after['row 2'], [null, null], `${name}: waits to be guessed`);
+      assert.deepEqual(after['row 3'], ['beta', 'path'], `${name}: does not depend on votes`);
+      assert.deepEqual(after['row 5'], ['alpha', 'session'], `${name}: another session is left alone`);
+      await post(db, 'reindex');
+      assert.deepEqual((await stored(db))['row 2'], ['', null], name);
+    }
+  }
+});
+
+test('nor does it stay when a vote is added', async t => {
+  t.mock.method(console, 'error', () => {});
+  const db = fresh(t);
+  await votedSession(db);
+  const repair = breakOn(db, 'WITH loose');
+  await importRecords(db, { records: [row(6, 'alpha', [], { session: 's' })] });
+  repair();
+  assert.deepEqual((await stored(db))['row 2'], [null, null]);
+  await post(db, 'reindex');
+  assert.deepEqual((await stored(db))['row 2'], ['', null], 'one of two is not clear');
+});
+
+test('a guess is not stored over a change made while it was worked out', async t => {
+  const title = 'tasukioku の設計';
+  const note = db => saveMemory(db, { title, body: 'x' });
+  const rename = change => (db, { ref, version }) => updateMemory(db, { ref, base_version: version, ...change });
+  // What is saved, what changes it meanwhile, and the title of the record to look at, which must end without a guess.
+  const cases = {
+    'it became private': [note, rename({ title: 'tasukioku の家計', body: '貯金' }), 'tasukioku の家計'],
+    'another title': [note, rename({ title: '設計' }), '設計'],
+    'a newer copy with the same version': [db => importRecords(db, { records: [row(1, null, [], { title })] }),
+      db => importRecords(db, { records: [row(1, null, [], { title: '整理', occurred_at: Date.now() })] }), '整理'],
+    'votes of its session': [votedSession, LEAVING.delete, 'row 2'],
+  };
+  for (const [name, [save, change, changed]] of Object.entries(cases)) {
+    const db = fresh(t);
+    const saved = await save(db);
+    // So that there is something to store.
+    await db.prepare("UPDATE records SET repo_guess = 'former', repo_guess_source = NULL WHERE repo IS NULL").run();
+    const state = beforeStoring(db, () => change(db, saved));
+    await post(db, 'reguess', { after: 0 });
+    assert.ok(state.ran, name);
+    assert.deepEqual((await stored(db))[changed], ['', null], name);
+  }
+
+  // Only the category changes, and the guess is the same as before.
+  const db = fresh(t);
+  await note(db);
+  await db.prepare("UPDATE records SET repo_guess = '', repo_guess_source = NULL").run();
+  const state = beforeStoring(db, () => db.prepare("UPDATE records SET category = 'money'").run());
+  await post(db, 'reguess', { after: 0 });
+  assert.ok(state.ran);
+  assert.deepEqual((await stored(db))[title], ['', null], 'category alone');
+});
+
+// A call classifies 100 records, the latest first: here alpha and the records without paths, but none of beta.
+const splitSession = async db => {
+  const unclassified = { session: 's', category: null };
+  const records = [
+    ...Array.from({ length: 10 }, (_, n) => row(n, null, ['C:/w/repos/beta/a.js'], unclassified)),
+    ...Array.from({ length: 94 }, (_, n) => row(10 + n, null, [], { category: null })),
+    ...Array.from({ length: 5 }, (_, n) => row(104 + n, null, [], { ...unclassified, title: 'pathless ' + n })),
+    row(109, null, ['C:/w/repos/alpha/a.js'], { ...unclassified, title: 'alpha' }),
+  ];
+  for (let i = 0; i < records.length; i += 20) await importRecords(db, { records: records.slice(i, i + 20) });
+};
+const pathless = async db => Object.entries(await repos(db, 's')).filter(([title]) => title.startsWith('pathless')).map(([, repo]) => repo);
+
+test('a session shares its repository only when all of its records are classified', async t => {
+  const db = fresh(t);
+  const project = await resolveProject(db, 'local:repos');
+  await splitSession(db);
+  assert.deepEqual(await post(db, 'reindex'), { done: 100, guessed: 0 });
+  assert.equal((await get(db, 'stats')).pending, 10);
+  assert.equal((await repos(db, 's')).alpha, 'alpha', 'the only repository known so far');
+  assert.deepEqual(await pathless(db), Array(5).fill(null));
+  await syncBatch(db, { source: 'test', device: 'pc', turns: [{ id: 'x', project_id: project, content_hash: 'h', occurred_at: Date.now(),
+    request: 'pathless sync', session: 's' }] });
+  assert.deepEqual(await pathless(db), Array(6).fill(null), 'a sync does not decide early either');
+
+  assert.deepEqual(await post(db, 'reindex'), { done: 10, guessed: 0 });
+  assert.deepEqual(await pathless(db), Array(6).fill('beta'));
+  assert.equal((await repos(db, 's')).alpha, 'alpha');
+});
+
+test('records are not classified when sharing fails, so that the next call does both', async t => {
+  const db = fresh(t);
+  await splitSession(db);
+  await post(db, 'reindex');
+  const repair = breakOn(db, 'SET repo = s.repo');
+  await assert.rejects(post(db, 'reindex'));
+  repair();
+  assert.equal((await get(db, 'stats')).pending, 10);
+  assert.deepEqual(await post(db, 'reindex'), { done: 10, guessed: 0 });
+  assert.deepEqual(await pathless(db), Array(5).fill('beta'));
+});
+
+test('a sync stores nothing when sharing fails, so that it can be sent again', async t => {
+  const db = fresh(t);
+  const project = await resolveProject(db, 'local:repos');
+  const turn = (id, files) => ({ id, project_id: project, content_hash: 'h', occurred_at: Date.now(), request: id, session: 's', files });
+  const payload = { source: 'test', device: 'pc', turns: [turn('one', ['C:/w/repos/alpha/a.js']), turn('two', [])] };
+  const repair = breakOn(db, 'SET repo = s.repo');
+  await assert.rejects(syncBatch(db, payload));
+  repair();
+  assert.deepEqual(await repos(db, 's'), {});
+  await syncBatch(db, payload);
+  assert.deepEqual(await repos(db, 's'), { one: 'alpha', two: 'alpha' });
+});
+
 test('guesses are not exported', async t => {
   const db = fresh(t);
   await importRecords(db, { records: [row(1, null, ['C:/w/repos/alpha/a.js'])] });
@@ -243,6 +411,27 @@ test('a title names a repository only when the name is distinctive and the only 
   assert.equal(titleGuesser([])('claude-mem を入れる'), null, 'an alias needs the repository it stands for');
   assert.equal(titleGuesser(['shared-memory', 'claude-mem'])('claude-mem を直す'), 'claude-mem', 'a stored name is not an alias');
   assert.equal(titleGuesser(['Tasukioku'])('tasukiroku を直す'), 'Tasukioku', 'spelled as it is stored');
+});
+
+test('a dot inside a longer name is not the end of a name in a title, but a period is', () => {
+  assert.equal(titleGuesser(['next'])('next.js の更新'), null);
+  assert.equal(titleGuesser(['next', 'next.js'])('next.js の更新'), 'next.js');
+  const guess = titleGuesser(['alpha']);
+  for (const [title, repo] of [
+    ['foo.alpha を直す', null], ['alpha.js を直す', null],
+    ['fix alpha.', 'alpha'], ['Fix alpha. Next, the docs', 'alpha'], ['Done. alpha を直す', 'alpha'], ['alpha.を直す', 'alpha'],
+  ]) assert.equal(guess(title), repo, title);
+});
+
+test('stored names that differ only in case are not guessed from a title', () => {
+  for (const names of [['FooBar', 'foobar', 'alpha'], ['foobar', 'FooBar', 'alpha'], ['FooBar', 'FOOBAR', 'alpha']]) {
+    const guess = titleGuesser(names);
+    for (const [title, repo] of [['foobar を直す', null], ['FooBar を直す', null], ['alpha を直す', 'alpha'], ['FooBar と alpha', 'alpha']]) {
+      assert.equal(guess(title), repo, `${names}: ${title}`);
+    }
+  }
+  assert.equal(titleGuesser(['Tasukioku', 'tasukioku'])('tasukiroku を直す'), null, 'an alias does not choose one of them');
+  assert.equal(titleGuesser(['shared-memory', 'Claude-Mem', 'claude-mem'])('claude-mem を直す'), null, 'nor does it replace them');
 });
 
 test('a title is used after paths and the session, and counts and filters like the other guesses', async t => {

@@ -1,6 +1,6 @@
 // Copying records between servers (this PC and Cloudflare). Running it again changes nothing.
 import { tokenize } from '../../spec/tokenize.mjs';
-import { updateGuesses } from './guess.mjs';
+import { clearGuesses, updateGuesses, votedSessions } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS } from './store.mjs';
 
@@ -73,6 +73,11 @@ export async function importRecords(db, payload) {
     ON CONFLICT(kind, ext_id) DO UPDATE SET ${updates}, repo_guess = NULL, repo_guess_source = NULL
     WHERE records.deleted = 0 AND (excluded.deleted = 1 OR excluded.occurred_at > records.occurred_at)`);
   if (rows.length) {
+    const extIds = rows.map(({ row }) => row.ext_id);
+    const voted = votedSessions(rows.map(({ row }) => row));
+    // A replaced record may leave another session, which loses its vote.
+    const { results: replaced } = await db.prepare('SELECT session, repo FROM records WHERE ext_id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(extIds)).all();
     const writes = rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c]))));
     // As in deleteRecord, the count of a deleted record goes with it.
     const deleted = rows.filter(({ row }) => row.deleted).map(({ row }) => row.ext_id);
@@ -80,8 +85,8 @@ export async function importRecords(db, payload) {
       writes.push(db.prepare(`DELETE FROM opens WHERE ref IN (
         SELECT ref FROM records WHERE ext_id IN (SELECT value FROM json_each(?)) AND +deleted = 1)`).bind(JSON.stringify(deleted)));
     }
-    await db.batch(writes);
-    await updateGuesses(db, { extIds: rows.map(({ row }) => row.ext_id), sessions: [...new Set(rows.map(({ row }) => row.session).filter(Boolean))] });
+    await db.batch([clearGuesses(db, { extIds, sessions: voted }), ...writes]);
+    await updateGuesses(db, { extIds, sessions: [...new Set([...voted, ...votedSessions(replaced)])] });
   }
   return { received: rows.length };
 }

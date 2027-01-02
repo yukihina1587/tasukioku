@@ -4,9 +4,11 @@
 // A guess depends on more than its record, and a write must not read every record to get that:
 // - The known repositories come from records_by_repo, about one row read per repository.
 // - The votes of a session come from the records of that session. A write that may change them guesses again for
-//   the other records of the session too.
+//   the other records of the session too. Their guesses are cleared in the batch of that write (clearGuesses), so that
+//   none from former votes stays if guessing fails.
 // - A repository that becomes known later does not change older guesses. reguess() goes through them again, on request only.
-// Records from before these columns hold NULL (not guessed yet) until fillGuesses() reaches them, also on request only.
+// Records from before these columns, and those whose guessing failed, hold NULL (not guessed yet) until fillGuesses()
+// reaches them, also on request only.
 // '' means that a guess was tried and none was found, so that those records are not tried again and again.
 import { NO_REPO, notPrivate, PARENTS } from './classify.mjs';
 
@@ -82,17 +84,22 @@ const isDistinctive = name => name.length >= TITLE_NAME_MIN && !name.startsWith(
 // Makes a function that gives the one repository a title names, or null if it names none or several.
 export function titleGuesser(names) {
   const known = knownNames(names);
+  // Stored names that differ only in case cannot be told apart in a title. They stay as targets without a repository,
+  // so that no alias takes their place.
+  const ambiguous = new Set(names.filter(name => known.get(name.toLowerCase()) !== name).map(name => name.toLowerCase()));
   const targets = new Map();
   for (const name of [...names, ...BUILT_IN]) {
     const lower = name.toLowerCase();
-    if (isDistinctive(lower)) targets.set(lower, known.get(lower) ?? name);
+    if (isDistinctive(lower)) targets.set(lower, ambiguous.has(lower) ? null : known.get(lower) ?? name);
   }
   for (const [alias, name] of ALIASES) if (!targets.has(alias) && targets.has(name)) targets.set(alias, targets.get(name));
   // The longest first. A name inside a longer one, such as alpha in alpha-tools, does not count, but Japanese may follow without a space.
+  // A dot between such characters joins them too, as in next.js, but one that ends a sentence does not.
   const choices = [...targets.keys()].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = new RegExp(`(?<![a-z0-9_-])(?:${choices.join('|')})(?![a-z0-9_-])`, 'g');
+  const pattern = new RegExp(`(?<![a-z0-9_-]|[a-z0-9_-]\\.)(?:${choices.join('|')})(?!\\.?[a-z0-9_-])`, 'g');
   return title => {
     const found = new Set(Array.from(title.toLowerCase().matchAll(pattern), ([name]) => targets.get(name)));
+    found.delete(null);
     return found.size === 1 ? [...found][0] : null;
   };
 }
@@ -110,10 +117,14 @@ async function storedRepos(db) {
 // Guesses for the records that the rest of the FROM clause selects, which must all lack a repository, and stores what has changed.
 // The + keeps a condition off the index: the records of a session are the shorter way in.
 // The viewer holds back the titles of private records, so they are not used: a guess would tell what such a title says.
+// Another request may write between the read and the update here, and its guess is the newer one. So a record is skipped if
+// it is no longer as it was read: every write of its title, files or session changes version or occurred_at, classifying it
+// changes category, and a change of votes clears the guess. These are compared, as the texts could be too long to send back.
 // Gives the refs it went through, in no particular order.
 async function guessAndStore(db, selection, values) {
   const { results } = await db.prepare(`WITH loose AS (
-      SELECT ref, session, files, repo_guess, repo_guess_source, CASE WHEN ${notPrivate('category')} THEN title ELSE '' END AS title
+      SELECT ref, version, occurred_at, category, session, files, repo_guess, repo_guess_source,
+        CASE WHEN ${notPrivate('category')} THEN title ELSE '' END AS title
       FROM records ${selection}),
     counted AS (
       SELECT session, repo, COUNT(*) AS votes FROM records
@@ -137,18 +148,36 @@ async function guessAndStore(db, selection, values) {
   };
   const changed = results.map(row => ({ row, ...(guess(row) ?? { repo: '', from: null }) }))
     .filter(({ row, repo, from }) => row.repo_guess !== repo || row.repo_guess_source !== from)
-    .map(({ row, repo, from }) => ({ ref: row.ref, repo, from }));
+    .map(({ row, repo, from }) => ({ ref: row.ref, version: row.version, at: row.occurred_at, category: row.category,
+      old_repo: row.repo_guess, old_from: row.repo_guess_source, repo, from }));
   // One statement, as the free plan limits the queries per request.
   if (changed.length) {
     await db.prepare(`UPDATE records SET repo_guess = j.value ->> 'repo', repo_guess_source = j.value ->> 'from'
-      FROM json_each(?) j WHERE records.ref = j.value ->> 'ref' AND +records.deleted = 0 AND +records.repo IS NULL`).bind(JSON.stringify(changed)).run();
+      FROM json_each(?) j WHERE records.ref = j.value ->> 'ref' AND +records.deleted = 0 AND +records.repo IS NULL
+        AND +records.version = j.value ->> 'version' AND +records.occurred_at = j.value ->> 'at' AND +records.category IS j.value ->> 'category'
+        AND +records.repo_guess IS j.value ->> 'old_repo' AND +records.repo_guess_source IS j.value ->> 'old_from'`).bind(JSON.stringify(changed)).run();
   }
   return results.map(row => row.ref);
 }
 
+// A statement that clears the guesses a write may make wrong, to be put first in the batch of that write. Takes the records
+// about to be written, which may take their vote away from the session they are stored in, and the sessions that get a vote.
+// A guess from paths does not depend on votes and is kept.
+export function clearGuesses(db, { refs = [], extIds = [], sessions = [] }) {
+  return db.prepare(`UPDATE records SET repo_guess = NULL, repo_guess_source = NULL
+    WHERE +deleted = 0 AND +repo IS NULL AND +repo_guess IS NOT NULL AND +repo_guess_source IS NOT 'path' AND session IN (
+      SELECT value FROM json_each(?)
+      UNION SELECT session FROM records WHERE ref IN (SELECT value FROM json_each(?)) AND +repo IS NOT NULL
+      UNION SELECT session FROM records WHERE ext_id IN (SELECT value FROM json_each(?)) AND +repo IS NOT NULL)`)
+    .bind(...[sessions, refs, extIds].map(list => JSON.stringify(list)));
+}
+
+// The sessions these records vote in, each once: only a record with a repository has a vote.
+export const votedSessions = rows => [...new Set(rows.filter(row => row.repo && row.session).map(row => row.session))];
+
 // To be called after every write, with the written records and the sessions whose votes may have changed.
-// The records are stored by then, so a failure here must not make the caller write them again. The write has set
-// their guess to NULL, and fillGuesses() makes up for it.
+// The records are stored by then, so a failure here must not make the caller write them again. The write has set their
+// guess to NULL, and clearGuesses() those of the other records in these sessions, so fillGuesses() makes up for it.
 export async function updateGuesses(db, { refs = [], extIds = [], sessions = [] }) {
   try {
     await guessAndStore(db, `WHERE +deleted = 0 AND +repo IS NULL AND ref IN (

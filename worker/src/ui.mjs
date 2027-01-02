@@ -2,7 +2,7 @@
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, NO_REPO, PRIVATE_CATEGORIES } from './classify.mjs';
 import { lastDays } from './days.mjs';
-import { countNames, fillGuesses, reguess, withGuess } from './guess.mjs';
+import { clearGuesses, countNames, fillGuesses, reguess, votedSessions, withGuess } from './guess.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
@@ -182,7 +182,8 @@ async function detail(db, ref) {
 
 // Fills repo and category, and then the guesses, for records stored before these columns existed, a batch per call.
 // Classified first, as a guess may not use the title of a private record.
-// One statement per batch: the free plan allows 50 queries and little CPU per request.
+// Few statements per call: the free plan allows 50 queries and little CPU per request. They are stored together, as a
+// classified record is not found again: after a failure the next call must still find everything left to do.
 async function reindex(db) {
   const { results } = await db.prepare(`SELECT r.ref, r.session, r.title, substr(r.body, 1, ${REINDEX_CHARS}) AS body, r.files, p.key AS project ${FROM}
     WHERE r.deleted = 0 AND r.category IS NULL LIMIT ${REINDEX_BATCH}`).all();
@@ -192,13 +193,14 @@ async function reindex(db) {
   }
   const rows = results.map(row => {
     const files = JSON.parse(row.files);
-    return { ref: row.ref, repo: inferRepo(files, row.project), category: categorize(row.title, row.body, files) };
+    return { ref: row.ref, session: row.session, repo: inferRepo(files, row.project), category: categorize(row.title, row.body, files) };
   });
-  await db.prepare(`UPDATE records SET repo = j.value ->> 'repo', category = j.value ->> 'category',
+  // A record that another request has classified or deleted in the meantime is left as it is.
+  const classify = db.prepare(`UPDATE records SET repo = j.value ->> 'repo', category = j.value ->> 'category',
       repo_guess = NULL, repo_guess_source = NULL
-    FROM json_each(?) j WHERE records.ref = j.value ->> 'ref'`).bind(JSON.stringify(rows)).run();
-  const sessions = [...new Set(results.map(row => row.session).filter(Boolean))];
-  if (sessions.length) await shareRepos(db, sessions);
+    FROM json_each(?) j WHERE records.ref = j.value ->> 'ref' AND +records.deleted = 0 AND +records.category IS NULL`).bind(JSON.stringify(rows));
+  const sessions = [...new Set(rows.map(row => row.session).filter(Boolean))];
+  await db.batch([clearGuesses(db, { refs: rows.map(row => row.ref), sessions: votedSessions(rows) }), classify, shareRepos(db, sessions)]);
   return { done: rows.length, guessed: 0 };
 }
 
@@ -207,14 +209,20 @@ async function reguessBatch(db, { after }) {
   return reguess(db, Number.isInteger(after) && after > 0 ? after : 0, REINDEX_BATCH);
 }
 
-// A record without file paths takes the most common repository of its session. Only rows that
-// can be filled are written, and each session is ranked once. The + leaves records_by_session as the way in.
+// A statement that gives the records without file paths the most common repository of their session, to be put last in the
+// batch of a write. Only rows that can be filled are written, and each session is ranked once.
+// What it stores is not worked out again, so a session waits while any of its records is unclassified, as their
+// repositories are not known yet. The reindex() call that classifies the last of them shares for the whole session.
+// The + leaves records_by_session as the way in.
 export function shareRepos(db, sessions) {
-  return db.prepare(`UPDATE records SET repo = s.repo, repo_guess = NULL, repo_guess_source = NULL FROM (
+  return db.prepare(`WITH wanted AS (SELECT value AS session FROM json_each(?))
+    UPDATE records SET repo = s.repo, repo_guess = NULL, repo_guess_source = NULL FROM (
       SELECT session, repo, ROW_NUMBER() OVER (PARTITION BY session ORDER BY COUNT(*) DESC) AS place
-      FROM records WHERE +repo IS NOT NULL AND session IN (${sessions.map(() => '?').join(',')}) GROUP BY session, repo) s
+      FROM records WHERE +repo IS NOT NULL AND session IN (SELECT session FROM wanted) AND session NOT IN (
+        SELECT session FROM records WHERE session IN (SELECT session FROM wanted) AND +category IS NULL AND +deleted = 0)
+      GROUP BY session, repo) s
     WHERE s.place = 1 AND records.session = s.session AND +records.repo IS NULL AND +records.deleted = 0`)
-    .bind(...sessions).run();
+    .bind(JSON.stringify(sessions));
 }
 
 export const UI_ROUTES = {

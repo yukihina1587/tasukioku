@@ -2,7 +2,7 @@ import { maskPatterns } from '../../spec/mask.mjs';
 import { withoutParticles } from '../../spec/particles.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, notPrivate } from './classify.mjs';
-import { updateGuesses } from './guess.mjs';
+import { clearGuesses, updateGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 
 export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
@@ -72,11 +72,11 @@ export async function deleteRecord(db, ref) {
   const [row] = await getRecords(db, [ref]);
   if (!row) throw new HttpError(404, 'record not found');
   // Keep only the id so a later sync cannot restore the content.
-  const clear = db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
+  const erase = db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
     tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', repo = NULL, category = NULL,
     repo_guess = NULL, repo_guess_source = NULL, tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref);
-  await db.batch([clear, db.prepare('DELETE FROM opens WHERE ref = ?').bind(row.ref)]);
-  // The other records of its session lose its vote.
+  // The other records of its session lose its vote, and the count of its opens goes with it.
+  await db.batch([clearGuesses(db, { refs: [row.ref] }), erase, db.prepare('DELETE FROM opens WHERE ref = ?').bind(row.ref)]);
   if (row.session && row.repo) await updateGuesses(db, { sessions: [row.session] });
   return { ref, deleted: true };
 }
