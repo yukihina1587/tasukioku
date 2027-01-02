@@ -1,6 +1,6 @@
 // Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN.
 import { tokenize } from '../../spec/tokenize.mjs';
-import { categorize, inferRepo, PRIVATE_CATEGORIES } from './classify.mjs';
+import { categorize, inferRepo, NO_REPO, PRIVATE_CATEGORIES } from './classify.mjs';
 import { lastDays } from './days.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
@@ -11,6 +11,7 @@ const CHART_DAYS = 30;
 const NEXT_CHARS = 600;
 const REINDEX_BATCH = 100;
 const REINDEX_CHARS = 2000;
+// The name of a missing value. A missing repository is NO_REPO instead, as a repository may really be called '-'.
 const NONE = '-';
 const FROM = 'FROM records r LEFT JOIN projects p ON p.id = r.project_id';
 // A 'resolved' record carries the title of the caution it settles. Grouped first, so that it is read once.
@@ -18,10 +19,10 @@ const SETTLED = ` LEFT JOIN (SELECT project_id, title, MAX(occurred_at) AS at FR
   ON r.type = 'caution' AND s.project_id IS r.project_id AND s.title = r.title`;
 
 async function stats(db) {
-  const group = async (column, from = 'FROM records r') => (await db.prepare(
-    `SELECT COALESCE(${column}, '${NONE}') AS name, COUNT(*) AS count ${from} WHERE r.deleted = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 100`).all()).results;
+  const group = async (column, from = 'FROM records r', none = NONE) => (await db.prepare(
+    `SELECT COALESCE(${column}, '${none}') AS name, COUNT(*) AS count ${from} WHERE r.deleted = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 100`).all()).results;
   const [repo, category, kind, type, tool, project] = await Promise.all([
-    group('r.repo'), group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
+    group('r.repo', undefined, NO_REPO), group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
   const pending = (await db.prepare('SELECT COUNT(*) AS n FROM records WHERE deleted = 0 AND category IS NULL').first()).n;
   const now = Date.now();
   const counts = await db.prepare(`SELECT COUNT(*) AS total,
@@ -70,7 +71,7 @@ function filters(query) {
   for (const [name, column] of [['repo', 'r.repo'], ['category', 'r.category'], ['kind', 'r.kind'], ['type', 'r.type'], ['tool', 'r.tool'], ['project', 'p.key']]) {
     const value = query.get(name);
     if (!value) continue;
-    if (value === NONE) { where.push(`${column} IS NULL`); continue; }
+    if (value === (name === 'repo' ? NO_REPO : NONE)) { where.push(`${column} IS NULL`); continue; }
     where.push(`${column} = ?`);
     values.push(value.slice(0, 200));
   }
@@ -102,13 +103,13 @@ function search(query) {
   return { from, where: where.join(' AND '), values };
 }
 
-// Matches per project. The chosen project and the page are left out, so that the other projects can still be counted.
-async function projectCounts(db, query) {
+// Matches per repository. The chosen repository and the page are left out, so that the other repositories can still be counted.
+async function repoCounts(db, query) {
   const all = new URLSearchParams(query);
-  all.delete('project');
+  all.delete('repo');
   all.delete('before');
   const { from, where, values } = search(all);
-  return (await db.prepare(`SELECT COALESCE(p.key, '${NONE}') AS name, COUNT(*) AS count
+  return (await db.prepare(`SELECT COALESCE(r.repo, '${NO_REPO}') AS name, COUNT(*) AS count
     ${from} WHERE ${where} GROUP BY 1 ORDER BY 2 DESC, 1`).bind(...values).all()).results;
 }
 
@@ -122,7 +123,7 @@ async function list(db, query) {
   return {
     items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
     next: results.length === PAGE ? `${results.at(-1).occurred_at}:${results.at(-1).ref}` : null,
-    ...(query.get('by_project') === '1' && { projects: await projectCounts(db, query) }),
+    ...(query.get('by_repo') === '1' && { repos: await repoCounts(db, query) }),
   };
 }
 

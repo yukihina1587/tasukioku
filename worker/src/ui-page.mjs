@@ -1,4 +1,6 @@
 // The viewer is one page without data. It keeps the token in memory only and writes text, never HTML.
+import { NO_REPO } from './classify.mjs';
+
 const STYLE = String.raw`
 :root { --bg:#fbf7f0; --card:#fff; --ink:#1f2933; --dim:#6b7280; --line:#e4ddd2; --accent:#d9480f; }
 @media (prefers-color-scheme: dark) { :root { --bg:#14181d; --card:#1f2630; --ink:#f0f3f6; --dim:#9aa4af; --line:#333d49; } }
@@ -25,7 +27,7 @@ button { cursor:pointer; }
 .day { margin:18px 0 4px; font-weight:700; color:var(--dim); }
 .active { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
 .active:empty { display:none; }
-.period .chip.on, .projects .chip.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+.period .chip.on, .repos .chip.on { background:var(--accent); color:#fff; border-color:var(--accent); }
 @media (max-width:640px) { .groups { grid-template-columns:minmax(0,1fr); } input[size] { width:100%; } }
 .chip, .badge, .item { max-width:100%; overflow-wrap:anywhere; }
 .meta { color:var(--dim); font-size:12px; }
@@ -73,7 +75,12 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const label = name => Object.hasOwn(LABELS, name) ? LABELS[name] : name;
 // Repository, tool and project names are shown as they are.
 const TRANSLATED = ['category', 'kind', 'type'];
-const shown = (group, name) => TRANSLATED.includes(group) || name === '-' ? label(name) : name;
+// A missing repository has a key of its own, as a repository may really be called '-'.
+const NO_REPO = '${NO_REPO}';
+const shown = (group, name) => {
+  if (group === 'repo') return name === NO_REPO ? 'リポジトリなし' : name;
+  return TRANSLATED.includes(group) || name === '-' ? label(name) : name;
+};
 let query = new URLSearchParams();
 let period = '';
 let session = '';
@@ -168,43 +175,50 @@ function addRows(box, rows, make = item) {
   }
 }
 
-// Steps in one section per project, the most recent project first. A later page continues the sections already there.
+// The sections are repositories, so each item names its project.
+function stepItem(row) {
+  const button = item(row);
+  if (row.project) button.firstChild.append(el('span', TITLES.project + ': ' + row.project, 'badge'));
+  return button;
+}
+
+// Steps in one section per repository, the most recent repository first. A later page continues the sections already there.
 let stepCounts = new Map();
 function addSteps(box, rows) {
   for (const row of rows) {
-    const name = row.project ?? '-';
-    let group = [...box.children].find(child => child.dataset.project === name);
+    const name = row.repo ?? NO_REPO;
+    let group = [...box.children].find(child => child.dataset.repo === name);
     if (!group) {
       group = el('section', null, 'group');
-      group.dataset.project = name;
+      group.dataset.repo = name;
       group.append(el('h3'));
       box.append(group);
     }
-    addRows(group, [row]);
+    addRows(group, [row], stepItem);
   }
   for (const group of box.children) {
-    const name = group.dataset.project;
+    const name = group.dataset.repo;
     const loaded = group.querySelectorAll('.item').length;
     const total = stepCounts.get(name) ?? loaded;
-    group.firstChild.replaceChildren(shown('project', name) + ' ',
+    group.firstChild.replaceChildren(shown('repo', name) + ' ',
       el('span', total + '件' + (loaded < total ? '（' + loaded + '件を表示中）' : ''), 'meta'));
   }
 }
 
-// The chips set the same project filter as the records tab, so the two cannot disagree.
-function stepChips(projects) {
-  stepCounts = new Map(projects.map(row => [row.name, row.count]));
-  const rows = [{ name: '', count: projects.reduce((sum, row) => sum + row.count, 0) }, ...projects];
-  // The chosen project stays visible even if nothing in it matches any more.
-  if (chosen.project && !stepCounts.has(chosen.project)) rows.push({ name: chosen.project, count: 0 });
-  const box = $('stepProjects');
+// The chips set the same repository filter as the records tab, so the two cannot disagree.
+function stepChips(repos) {
+  stepCounts = new Map(repos.map(row => [row.name, row.count]));
+  const rows = [{ name: '', count: repos.reduce((sum, row) => sum + row.count, 0) }, ...repos];
+  // The chosen repository stays visible even if nothing in it matches any more.
+  if (chosen.repo && !stepCounts.has(chosen.repo)) rows.push({ name: chosen.repo, count: 0 });
+  const box = $('stepRepos');
   const focused = box.contains(document.activeElement);
   box.replaceChildren(...rows.map(row => {
-    const chip = el('button', (row.name ? shown('project', row.name) : '全部') + ' ' + row.count, 'chip');
+    const chip = el('button', (row.name ? shown('repo', row.name) : '全部') + ' ' + row.count, 'chip');
     chip.type = 'button';
     chip.dataset.name = row.name;
     chip.onclick = () => {
-      chosen.project = chosen.project === row.name ? '' : row.name;
+      chosen.repo = chosen.repo === row.name ? '' : row.name;
       syncChosen();
       run(reload);
     };
@@ -224,8 +238,8 @@ function activeBar(bar, skip) {
 }
 function syncChosen() {
   for (const chip of document.querySelectorAll('#groups .chip')) chip.classList.toggle('on', chosen[chip.dataset.group] === chip.dataset.name);
-  for (const chip of $('stepProjects').children) {
-    const on = chip.dataset.name === (chosen.project || '');
+  for (const chip of $('stepRepos').children) {
+    const on = chip.dataset.name === (chosen.repo || '');
     chip.classList.toggle('on', on);
     chip.setAttribute('aria-pressed', String(on));
   }
@@ -359,7 +373,7 @@ async function statsView() {
 function stepsPath(more) {
   const wanted = conditions();
   wanted.set('next_steps', '1');
-  if (!more) wanted.set('by_project', '1');
+  if (!more) wanted.set('by_repo', '1');
   return 'records?' + wanted;
 }
 
@@ -379,7 +393,7 @@ async function loadView(more) {
   const keep = view === VIEWS.sessions && !more;
   const epoch = sessionEpoch;
   if (!more) { clearRows($('viewList')); viewNext = null; $('viewMore').hidden = true; }
-  if (!more && view === VIEWS.steps) activeBar($('stepsActive'), 'project');
+  if (!more && view === VIEWS.steps) activeBar($('stepsActive'), 'repo');
   $('viewNote').textContent = '読み込み中…';
   try {
     if (view.render) {
@@ -391,7 +405,7 @@ async function loadView(more) {
     if (keep && epoch === sessionEpoch) sessionPage = data;
     if (mine !== viewSeq) return;
     viewNext = data.next;
-    if (data.projects) stepChips(data.projects);
+    if (data.repos) stepChips(data.repos);
     (view.add ?? addRows)($('viewList'), data.items, view.make);
     if (!more && !data.items.length) $('viewList').append(el('p', '該当する記録はありません。'));
     $('viewMore').hidden = !viewNext;
@@ -419,7 +433,7 @@ function selectTab(name) {
   $('unresolvedBox').hidden = name !== 'cautions';
   $('stepsBox').hidden = name !== 'steps';
   // Counts from an earlier visit may belong to other filters.
-  $('stepProjects').replaceChildren();
+  $('stepRepos').replaceChildren();
 }
 
 async function open(ref) {
@@ -581,7 +595,7 @@ const BODY = String.raw`
     </div>
     <div id="stepsBox" hidden>
       <div id="stepsActive" class="active"></div>
-      <div id="stepProjects" class="bar projects" role="group" aria-label="プロジェクトで絞り込む"></div>
+      <div id="stepRepos" class="bar repos" role="group" aria-label="リポジトリで絞り込む"></div>
     </div>
     <p id="viewNote" class="meta" role="status"></p>
     <div id="viewList"></div>
