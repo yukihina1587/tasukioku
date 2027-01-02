@@ -583,7 +583,7 @@ const BODY = String.raw`
       <div id="stepsActive" class="active"></div>
       <div id="stepProjects" class="bar projects" role="group" aria-label="プロジェクトで絞り込む"></div>
     </div>
-    <p id="viewNote"class="meta" role="status"></p>
+    <p id="viewNote" class="meta" role="status"></p>
     <div id="viewList"></div>
     <button type="button" id="viewMore" hidden>さらに表示</button>
   </div>
