@@ -1,4 +1,6 @@
 // The viewer is one page without data. It keeps the token in memory only and writes text, never HTML.
+import { NO_REPO } from './classify.mjs';
+
 const STYLE = String.raw`
 :root { --bg:#fbf7f0; --card:#fff; --ink:#1f2933; --dim:#6b7280; --line:#e4ddd2; --accent:#d9480f; }
 @media (prefers-color-scheme: dark) { :root { --bg:#14181d; --card:#1f2630; --ink:#f0f3f6; --dim:#9aa4af; --line:#333d49; } }
@@ -73,7 +75,12 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const label = name => Object.hasOwn(LABELS, name) ? LABELS[name] : name;
 // Repository, tool and project names are shown as they are.
 const TRANSLATED = ['category', 'kind', 'type'];
-const shown = (group, name) => TRANSLATED.includes(group) || name === '-' ? label(name) : name;
+// A missing repository has a key of its own, as a repository may really be called '-'.
+const NO_REPO = '${NO_REPO}';
+const shown = (group, name) => {
+  if (group === 'repo') return name === NO_REPO ? 'リポジトリなし' : name;
+  return TRANSLATED.includes(group) || name === '-' ? label(name) : name;
+};
 let query = new URLSearchParams();
 let period = '';
 let session = '';
@@ -168,9 +175,6 @@ function addRows(box, rows, make = item) {
   }
 }
 
-// Here '-' is a record without a repository.
-const repoName = name => name === '-' ? 'リポジトリなし' : name;
-
 // The sections are repositories, so each item names its project.
 function stepItem(row) {
   const button = item(row);
@@ -182,7 +186,7 @@ function stepItem(row) {
 let stepCounts = new Map();
 function addSteps(box, rows) {
   for (const row of rows) {
-    const name = row.repo ?? '-';
+    const name = row.repo ?? NO_REPO;
     let group = [...box.children].find(child => child.dataset.repo === name);
     if (!group) {
       group = el('section', null, 'group');
@@ -196,7 +200,7 @@ function addSteps(box, rows) {
     const name = group.dataset.repo;
     const loaded = group.querySelectorAll('.item').length;
     const total = stepCounts.get(name) ?? loaded;
-    group.firstChild.replaceChildren(repoName(name) + ' ',
+    group.firstChild.replaceChildren(shown('repo', name) + ' ',
       el('span', total + '件' + (loaded < total ? '（' + loaded + '件を表示中）' : ''), 'meta'));
   }
 }
@@ -210,7 +214,7 @@ function stepChips(repos) {
   const box = $('stepRepos');
   const focused = box.contains(document.activeElement);
   box.replaceChildren(...rows.map(row => {
-    const chip = el('button', (row.name ? repoName(row.name) : '全部') + ' ' + row.count, 'chip');
+    const chip = el('button', (row.name ? shown('repo', row.name) : '全部') + ' ' + row.count, 'chip');
     chip.type = 'button';
     chip.dataset.name = row.name;
     chip.onclick = () => {
