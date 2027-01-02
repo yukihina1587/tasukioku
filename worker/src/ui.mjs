@@ -2,7 +2,7 @@
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, NO_REPO, PRIVATE_CATEGORIES } from './classify.mjs';
 import { lastDays } from './days.mjs';
-import { clearGuesses, countRepos, fillGuesses, reguess, votedSessions, withGuess } from './guess.mjs';
+import { clearGuesses, countNames, fillGuesses, reguess, votedSessions, withGuess } from './guess.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
@@ -14,29 +14,43 @@ const REINDEX_BATCH = 100;
 const REINDEX_CHARS = 2000;
 // The name of a missing value. A missing repository is NO_REPO instead, as a repository may really be called '-'.
 const NONE = '-';
+const GROUP_NAMES = 100;
 const FROM = 'FROM records r LEFT JOIN projects p ON p.id = r.project_id';
 // A 'resolved' record carries the title of the caution it settles. Grouped first, so that it is read once.
 const SETTLED = ` LEFT JOIN (SELECT project_id, title, MAX(occurred_at) AS at FROM records WHERE deleted = 0 AND type = 'resolved' GROUP BY 1, 2) s
   ON r.type = 'caution' AND s.project_id IS r.project_id AND s.title = r.title`;
 
+// Every record is read once, for its combination of values. The counts per name are added up from those.
 async function stats(db) {
-  const group = async (column, from = 'FROM records r') => (await db.prepare(
-    `SELECT COALESCE(${column}, '${NONE}') AS name, COUNT(*) AS count ${from} WHERE r.deleted = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 100`).all()).results;
-  // Each record is in one of the first two: with a stored repository, or without one under its guess ('' if it has none).
-  const [stored, loose, category, kind, type, tool, project] = await Promise.all([
-    db.prepare("SELECT repo AS name, COUNT(*) AS count FROM records WHERE deleted = 0 AND repo >= '' GROUP BY repo").all(),
-    db.prepare("SELECT COALESCE(repo_guess, '') AS name, COUNT(*) AS count FROM records INDEXED BY records_by_guess WHERE deleted = 0 AND repo IS NULL GROUP BY 1").all(),
-    group('r.category'), group('r.kind'), group('r.type'), group('r.tool'), group('p.key', FROM)]);
-  const repo = countRepos([...stored.results, ...loose.results.map(row => ({ name: row.name || null, count: row.count }))]).slice(0, 100);
-  const guessed = loose.results.reduce((sum, row) => sum + (row.name ? row.count : 0), 0);
-  const pending = (await db.prepare('SELECT COUNT(*) AS n FROM records WHERE deleted = 0 AND category IS NULL').first()).n;
-  const unguessed = (await db.prepare(`SELECT COUNT(*) AS n FROM records INDEXED BY records_pending_guess
-    WHERE deleted = 0 AND repo IS NULL AND repo_guess IS NULL`).first()).n;
   const now = Date.now();
-  const counts = await db.prepare(`SELECT COUNT(*) AS total,
-      SUM(occurred_at >= ?) AS today, SUM(occurred_at >= ?) AS week, MAX(occurred_at) AS latest
-    FROM records WHERE deleted = 0`).bind(now - 86400000, now - 7 * 86400000).first();
-  return { repo, guessed, category, kind, type, tool, project, pending, unguessed, private: PRIVATE_CATEGORIES, opened: await openStats(db), counts };
+  const [{ results: rows }, projects, recent, opened] = await Promise.all([
+    // An index on deleted would find every record anyway, and then read each one from the table as well.
+    db.prepare(`SELECT project_id, kind, type, tool, category, repo, repo_guess, COUNT(*) AS n
+      FROM records NOT INDEXED WHERE deleted = 0 GROUP BY 1, 2, 3, 4, 5, 6, 7`).all(),
+    db.prepare('SELECT id, key FROM projects').all(),
+    // Reads the last week only, and one more row for the latest.
+    db.prepare(`SELECT COALESCE(SUM(occurred_at >= ?), 0) AS today, COUNT(*) AS week,
+        (SELECT occurred_at FROM records INDEXED BY records_by_time WHERE deleted = 0 ORDER BY occurred_at DESC LIMIT 1) AS latest
+      FROM records INDEXED BY records_by_time WHERE deleted = 0 AND occurred_at >= ?`).bind(now - 86400000, now - 7 * 86400000).first(),
+    openStats(db)]);
+  const keys = new Map(projects.results.map(row => [row.id, row.key]));
+  const by = (nameOf, missing) => countNames(rows.map(row => ({ name: nameOf(row), count: row.n })), missing).slice(0, GROUP_NAMES);
+  const sum = matches => rows.reduce((total, row) => total + (matches(row) ? row.n : 0), 0);
+  return {
+    // A guess of '' means that none was found.
+    repo: by(row => row.repo ?? (row.repo_guess || null)),
+    guessed: sum(row => row.repo === null && row.repo_guess),
+    category: by(row => row.category, NONE),
+    kind: by(row => row.kind, NONE),
+    type: by(row => row.type, NONE),
+    tool: by(row => row.tool, NONE),
+    project: by(row => keys.get(row.project_id), NONE),
+    pending: sum(row => row.category === null),
+    unguessed: sum(row => row.repo === null && row.repo_guess === null),
+    private: PRIVATE_CATEGORIES,
+    opened,
+    counts: { total: sum(() => true), ...recent },
+  };
 }
 
 // Records per day for the chart, in the viewer's time zone (an IANA name). Empty days are included.
@@ -135,7 +149,7 @@ async function repoCounts(db, query) {
   const { from, where, values } = search(all);
   const { results } = await db.prepare(`SELECT COALESCE(r.repo, NULLIF(r.repo_guess, '')) AS name, COUNT(*) AS count
     ${from} WHERE ${where} GROUP BY 1`).bind(...values).all();
-  return countRepos(results);
+  return countNames(results);
 }
 
 async function list(db, query) {
@@ -213,6 +227,8 @@ export function shareRepos(db, sessions) {
 
 export const UI_ROUTES = {
   'GET /ui/api/stats': async (request, db) => json(await stats(db)),
+  // For the stats command, which needs none of the counts above.
+  'GET /ui/api/opened': async (request, db) => json({ opened: await openStats(db) }),
   'GET /ui/api/activity': async (request, db) => json(await activity(db, new URL(request.url).searchParams)),
   'GET /ui/api/sessions': async (request, db) => json(await sessions(db, new URL(request.url).searchParams)),
   'GET /ui/api/records': async (request, db) => json(await list(db, new URL(request.url).searchParams)),

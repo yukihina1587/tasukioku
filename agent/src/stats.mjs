@@ -33,7 +33,7 @@ export function summarize(lines, now = Date.now()) {
 export async function runOpenStats(load, { log = console.log } = {}) {
   try {
     const cfg = load();
-    const response = await serverFetch(cfg)(`${cfg.endpoint}/ui/api/stats`, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const response = await serverFetch(cfg)(`${cfg.endpoint}/ui/api/opened`, { headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!response.ok) throw new Error(`server answered ${response.status}`);
     const { opened } = await response.json();
     if (!opened) return;

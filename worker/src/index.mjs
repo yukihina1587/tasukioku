@@ -1,7 +1,7 @@
 import { buildContext } from './context.mjs';
 import { HttpError, json, readJson, requireToken, text } from './http.mjs';
 import { handleMcp } from './mcp.mjs';
-import { LIMITS, resolveProject } from './store.mjs';
+import { LIMITS, relatedRecords, resolveProject } from './store.mjs';
 import { syncBatch } from './sync.mjs';
 import { exportRecords, importRecords } from './transfer.mjs';
 import { uiPage } from './ui-page.mjs';
@@ -28,6 +28,7 @@ const ROUTES = {
     return new Response(await buildContext(env.DB, { project: query.get('project'), maxChars: query.get('max_chars'), includePrivate: query.get('private') === '1' }),
       { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   }],
+  'POST /v1/related': ['MCP_TOKEN', async (request, env) => json({ items: await relatedRecords(env.DB, await readJson(request)) })],
   'POST /mcp': ['MCP_TOKEN', (request, env) => handleMcp(request, env.DB)],
 };
 

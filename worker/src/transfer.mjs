@@ -78,8 +78,14 @@ export async function importRecords(db, payload) {
     // A replaced record may leave another session, which loses its vote.
     const { results: replaced } = await db.prepare('SELECT session, repo FROM records WHERE ext_id IN (SELECT value FROM json_each(?))')
       .bind(JSON.stringify(extIds)).all();
-    await db.batch([clearGuesses(db, { extIds, sessions: voted }),
-      ...rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c]))))]);
+    const writes = rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c]))));
+    // As in deleteRecord, the count of a deleted record goes with it.
+    const deleted = rows.filter(({ row }) => row.deleted).map(({ row }) => row.ext_id);
+    if (deleted.length) {
+      writes.push(db.prepare(`DELETE FROM opens WHERE ref IN (
+        SELECT ref FROM records WHERE ext_id IN (SELECT value FROM json_each(?)) AND +deleted = 1)`).bind(JSON.stringify(deleted)));
+    }
+    await db.batch([clearGuesses(db, { extIds, sessions: voted }), ...writes]);
     await updateGuesses(db, { extIds, sessions: [...new Set([...voted, ...votedSessions(replaced)])] });
   }
   return { received: rows.length };

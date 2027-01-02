@@ -208,10 +208,10 @@ export function withGuess({ repo_guess: guess, repo_guess_source: from, ...row }
   return row.repo === null && guess ? { ...row, repo: guess, repo_guess: from } : row;
 }
 
-// Adds up rows of { name, count } per repository, the largest first. A missing name is NO_REPO.
-export function countRepos(rows) {
+// Adds up rows of { name, count } per name, the largest first. Without another word for it, a missing name is NO_REPO.
+export function countNames(rows, missing = NO_REPO) {
   const counts = new Map();
-  for (const { name, count } of rows) counts.set(name ?? NO_REPO, (counts.get(name ?? NO_REPO) ?? 0) + count);
+  for (const { name, count } of rows) counts.set(name ?? missing, (counts.get(name ?? missing) ?? 0) + count);
   return [...counts].filter(([, count]) => count > 0).map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : 1));
 }
