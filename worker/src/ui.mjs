@@ -102,13 +102,13 @@ function search(query) {
   return { from, where: where.join(' AND '), values };
 }
 
-// Matches per project. The chosen project and the page are left out, so that the other projects can still be counted.
-async function projectCounts(db, query) {
+// Matches per repository. The chosen repository and the page are left out, so that the other repositories can still be counted.
+async function repoCounts(db, query) {
   const all = new URLSearchParams(query);
-  all.delete('project');
+  all.delete('repo');
   all.delete('before');
   const { from, where, values } = search(all);
-  return (await db.prepare(`SELECT COALESCE(p.key, '${NONE}') AS name, COUNT(*) AS count
+  return (await db.prepare(`SELECT COALESCE(r.repo, '${NONE}') AS name, COUNT(*) AS count
     ${from} WHERE ${where} GROUP BY 1 ORDER BY 2 DESC, 1`).bind(...values).all()).results;
 }
 
@@ -122,7 +122,7 @@ async function list(db, query) {
   return {
     items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
     next: results.length === PAGE ? `${results.at(-1).occurred_at}:${results.at(-1).ref}` : null,
-    ...(query.get('by_project') === '1' && { projects: await projectCounts(db, query) }),
+    ...(query.get('by_repo') === '1' && { repos: await repoCounts(db, query) }),
   };
 }
 
