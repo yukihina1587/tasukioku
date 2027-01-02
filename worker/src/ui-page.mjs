@@ -83,7 +83,7 @@ const shown = (group, name) => {
   return TRANSLATED.includes(group) || name === '-' ? label(name) : name;
 };
 // A guessed repository always says so, and what the guess is based on.
-const BASES = { path:'ファイルのパス', session:'同じセッション' };
+const BASES = { path:'ファイルのパス', session:'同じセッション', title:'題名' };
 const repoText = row => row.repo_guess ? row.repo + '（推測: ' + BASES[row.repo_guess] + '）' : row.repo;
 let query = new URLSearchParams();
 let period = '';

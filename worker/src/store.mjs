@@ -39,6 +39,7 @@ export async function saveMemory(db, args) {
     VALUES ('note', ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ref, kind, version`)
     .bind(await savedProject(db, args.project), title, body, JSON.stringify(tagList(args.tags)), Date.now(), tokenize(title), tokenize(body), categorize(title, body))
     .first();
+  dropGuesses(db);
   return { ref: toRef(row), version: row.version };
 }
 
@@ -60,6 +61,7 @@ export async function updateMemory(db, args) {
     version = version + 1, occurred_at = ? WHERE ref = ? AND version = ? AND deleted = 0`)
     .bind(title, body, tags, tokenize(title), tokenize(body), categorize(title, body), Date.now(), row.ref, args.base_version).run();
   if (!result.meta.changes) throw new HttpError(409, `version conflict: current version is ${row.version}`);
+  dropGuesses(db);
   return { ref: args.ref, version: args.base_version + 1 };
 }
 
