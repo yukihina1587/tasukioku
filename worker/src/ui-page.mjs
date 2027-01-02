@@ -78,6 +78,11 @@ let latest = null;
 let tab = 'records';
 let viewSeq = 0;
 let viewNext = null;
+// The first page of sessions, kept as it was received: titles are held back each time it is drawn.
+// The epoch keeps an answer that was asked for before a change from being kept after it.
+let sessionPage = null;
+let sessionEpoch = 0;
+const dropSessions = () => { sessionPage = null; sessionEpoch += 1; };
 let seq = 0;
 let typing;
 const when = ms => new Date(ms).toLocaleString('ja-JP');
@@ -304,6 +309,8 @@ const VIEWS = {
 async function loadView(more) {
   const view = VIEWS[tab];
   const mine = ++viewSeq;
+  const keep = view === VIEWS.sessions && !more;
+  const epoch = sessionEpoch;
   if (!more) { clearRows($('viewList')); viewNext = null; $('viewMore').hidden = true; }
   $('viewNote').textContent = '読み込み中…';
   try {
@@ -312,7 +319,8 @@ async function loadView(more) {
       if (mine === viewSeq) $('viewList').append(...nodes);
       return;
     }
-    const data = await api(view.path() + (more ? '&before=' + encodeURIComponent(viewNext) : ''));
+    const data = (keep && sessionPage) || await api(view.path() + (more ? '&before=' + encodeURIComponent(viewNext) : ''));
+    if (keep && epoch === sessionEpoch) sessionPage = data;
     if (mine !== viewSeq) return;
     viewNext = data.next;
     addRows($('viewList'), data.items, view.make);
@@ -354,10 +362,12 @@ async function open(ref) {
   remove.onclick = () => run(async () => {
     if (!confirm('この記録を削除します。元に戻せません。')) return;
     await api('delete', { ref });
+    // Its session may have another count or title now, or be gone.
+    dropSessions();
     box.close();
     // The same record may be listed in the records tab and in another one.
     for (const row of document.querySelectorAll('.item')) if (row.dataset.ref === ref) row.remove();
-    await loadStats();
+    await Promise.all([loadStats(), tab === 'sessions' && loadView()]);
   });
   const buttons = [close, ' ', remove];
   if (record.session) {
@@ -383,12 +393,15 @@ $('login').onsubmit = event => {
   run(async () => { await refresh(); $('token').value = ''; $('login').hidden = true; $('app').hidden = false; });
 };
 $('search').onsubmit = event => { event.preventDefault(); clearTimeout(typing); run(loadList); };
-for (const [id, load] of [['more', loadList], ['viewMore', loadView]]) {
-  let busy = false;
+for (const [id, load, current] of [['more', loadList, () => seq], ['viewMore', loadView, () => viewSeq]]) {
+  // The number of the request in flight. Once a newer one has started, it no longer blocks the button.
+  let busy = 0;
   $(id).onclick = () => {
-    if (busy) return;
-    busy = true;
-    run(() => load(true)).finally(() => { busy = false; });
+    if (busy === current()) return;
+    const done = run(() => load(true));
+    // The load has already taken its number.
+    const mine = busy = current();
+    done.finally(() => { if (busy === mine) busy = 0; });
   };
 }
 $('reveal').onchange = () => {
@@ -410,6 +423,7 @@ $('tabs').onkeydown = event => {
 $('unresolved').onchange = () => run(loadView);
 // The counts are read again only on request; opening a tab uses the ones already here.
 $('viewRefresh').onclick = () => run(async () => {
+  if (tab === 'sessions') dropSessions();
   if (VIEWS[tab].render) await loadStats();
   if (tab !== 'records') await loadView();
 });
@@ -435,11 +449,16 @@ $('q').addEventListener('compositionend', later);
 $('pending').onclick = () => run(async () => {
   let total = 0;
   let done;
-  do {
-    done = (await api('reindex', {})).done;
-    total += done;
-    $('pending').textContent = total + ' 件を分類しました…';
-  } while (done);
+  try {
+    do {
+      done = (await api('reindex', {})).done;
+      total += done;
+      $('pending').textContent = total + ' 件を分類しました…';
+    } while (done);
+  } finally {
+    // A session kept from before may have become private, even if a later batch failed.
+    dropSessions();
+  }
   await refresh();
 });
 `;
