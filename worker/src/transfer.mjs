@@ -73,7 +73,14 @@ export async function importRecords(db, payload) {
     ON CONFLICT(kind, ext_id) DO UPDATE SET ${updates}, repo_guess = NULL, repo_guess_source = NULL
     WHERE records.deleted = 0 AND (excluded.deleted = 1 OR excluded.occurred_at > records.occurred_at)`);
   if (rows.length) {
-    await db.batch(rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c])))));
+    const writes = rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c]))));
+    // As in deleteRecord, the count of a deleted record goes with it.
+    const deleted = rows.filter(({ row }) => row.deleted).map(({ row }) => row.ext_id);
+    if (deleted.length) {
+      writes.push(db.prepare(`DELETE FROM opens WHERE ref IN (
+        SELECT ref FROM records WHERE ext_id IN (SELECT value FROM json_each(?)) AND +deleted = 1)`).bind(JSON.stringify(deleted)));
+    }
+    await db.batch(writes);
     await updateGuesses(db, { extIds: rows.map(({ row }) => row.ext_id), sessions: [...new Set(rows.map(({ row }) => row.session).filter(Boolean))] });
   }
   return { received: rows.length };

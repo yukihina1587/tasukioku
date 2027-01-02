@@ -121,7 +121,7 @@ With `claude` installed you can still choose Codex or agy only: answer `n` to th
 
 If the chosen model cannot be used, the tool's default model is tried once. That, and any failure, is reported at the start of the next session and by `stats`.
 
-Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it.
+Up to three records related to your prompt are also suggested to the model. With Cloudflare this needs automatic sending, and the words of the prompt are sent to your server; set `"promptHints": false` to stop it. Redeploy the server after updating; until then nothing is suggested.
 
 **Settled cautions drop out.** When a later turn shows that a caution no longer applies, AI distilling notes it and the handoff stops showing it. Nothing is deleted. The judgement can be wrong. Only the five newest cautions of the last seven days are considered, recorded on the same PC by tools that share the same distiller. With Cloudflare, redeploy the server after updating.
 

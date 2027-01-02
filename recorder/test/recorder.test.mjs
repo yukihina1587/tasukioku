@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPrompt, distill, parseItems } from '../src/distill.mjs';
 import { record } from '../src/record.mjs';
 import { openStore } from '../src/store.mjs';
-import { relevant, searchWords } from '../src/related.mjs';
+import { relatedHint, relevant, searchWords } from '../src/related.mjs';
 import { collect } from '../../agent/src/sync.mjs';
 import { loadConfig } from '../../agent/src/config.mjs';
 
@@ -228,6 +228,26 @@ test('common words alone do not bring up a past record', () => {
   assert.deepEqual(refs(['git', '画面']), []);
   assert.deepEqual(refs(['日付', '確認']), ['o3']);
   assert.deepEqual(relevant([{ ref: 'o4', title: 'saveSnapshot を直した' }], ['save', 'snapshot'], { seen: [], session: 'me' }).map(i => i.ref), ['o4']);
+});
+
+test('a hint asks for titles by its distinctive words only, and still judges by all of them', async t => {
+  const dir = path.join(makeHome(), '.tasukioku');
+  fs.writeFileSync(path.join(dir, 'mcp-token'), 't');
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    sent.push([url, JSON.parse(init.body)]);
+    return Response.json({ items: [{ ref: 't1', title: '日付の確認', session: 'x' }, { ref: 't2', title: '日付', session: 'x' }, { ref: 't3', title: '日付の確認', session: 'me' }] });
+  });
+  const cfg = { endpoint: 'https://example.invalid', dir };
+  const hint = (prompt, more) => relatedHint({ ...cfg, ...more }, 'local:demo', prompt, { seen: [], session: 'me' });
+  const { text, refs } = await hint('日付の確認と修正をしてください');
+  assert.deepEqual(refs, ['t1'], 'a common word counts as the second shared word');
+  assert.ok(text.includes('- t1 日付の確認'));
+  assert.deepEqual(sent, [['https://example.invalid/v1/related', { words: ['日付'], project: 'local:demo' }]]);
+  await hint('日付の確認と修正をしてください', { includePrivate: true });
+  assert.equal(sent[1][1].include_private, true);
+  assert.deepEqual(await hint('設定の確認と修正をしてください'), { text: '', refs: [] });
+  assert.equal(sent.length, 2, 'nothing is asked with common words alone');
 });
 
 test('a turn after a system notice stays under the last real request', () => {

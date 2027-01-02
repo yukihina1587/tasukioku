@@ -1,10 +1,13 @@
 import { maskPatterns } from '../../spec/mask.mjs';
+import { withoutParticles } from '../../spec/particles.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, notPrivate } from './classify.mjs';
 import { updateGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 
 export const LIMITS = { id: 64, title: 300, body: 8000, key: 200, tag: 40, tags: 10 };
+const RELATED_WORDS = 12;
+const RELATED_ROWS = 30;
 const PREFIX = { finding: 'f', turn: 't', note: 'n' };
 const SELECT = `SELECT r.*, p.key AS project_key FROM records r LEFT JOIN projects p ON p.id = r.project_id`;
 
@@ -69,23 +72,42 @@ export async function deleteRecord(db, ref) {
   const [row] = await getRecords(db, [ref]);
   if (!row) throw new HttpError(404, 'record not found');
   // Keep only the id so a later sync cannot restore the content.
-  await db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
+  const clear = db.prepare(`UPDATE records SET deleted = 1, title = '', body = '', result = NULL, next_steps = NULL,
     tags = '[]', content_hash = NULL, source = NULL, device = NULL, type = NULL, session = NULL, tool = NULL, files = '[]', repo = NULL, category = NULL,
-    repo_guess = NULL, repo_guess_source = NULL, tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref).run();
+    repo_guess = NULL, repo_guess_source = NULL, tok_title = '', tok_body = '' WHERE ref = ?`).bind(row.ref);
+  await db.batch([clear, db.prepare('DELETE FROM opens WHERE ref = ?').bind(row.ref)]);
   // The other records of its session lose its vote.
   if (row.session && row.repo) await updateGuesses(db, { sessions: [row.session] });
   return { ref, deleted: true };
 }
 
+// Matches a record that holds any of the words.
+const anyOf = words => words.map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
+
 export async function searchRecords(db, { query, project, type, limit = 10, include_private: includePrivate }) {
-  const words = tokenize(text(query, 'query', LIMITS.title, { required: true })).split(' ').filter(Boolean);
+  const words = withoutParticles(tokenize(text(query, 'query', LIMITS.title, { required: true })).split(' ').filter(Boolean));
   if (!words.length) return [];
-  const match = words.map(w => `"${w.replaceAll('"', '""')}"`).join(' OR ');
   const id = await projectId(db, project);
   const size = Math.min(Math.max(Number(limit) || 10, 1), 20);
   const { results } = await db.prepare(`${SELECT} JOIN records_fts f ON f.rowid = r.ref
     WHERE records_fts MATCH ? AND r.deleted = 0 AND (? IS NULL OR r.project_id = ?) AND (? IS NULL OR r.type = ?)
       ${includePrivate === true ? '' : `AND ${notPrivate('r.category')}`}
-    ORDER BY bm25(records_fts, 3.0, 1.0), r.occurred_at DESC LIMIT ?`).bind(match, id, id, type || null, type || null, size).all();
+    ORDER BY bm25(records_fts, 3.0, 1.0), r.occurred_at DESC LIMIT ?`).bind(anyOf(words), id, id, type || null, type || null, size).all();
   return results;
+}
+
+// Candidates for the hint at each prompt: records of one project with any of the words in the title. The client makes the final choice.
+// It runs at every prompt, so it must match few records. That is why it is apart from the search offered to agents.
+export async function relatedRecords(db, { words, project, include_private: includePrivate }) {
+  if (!Array.isArray(words) || !words.length || words.length > RELATED_WORDS) throw new HttpError(400, `words must list 1 to ${RELATED_WORDS} items`);
+  const match = `{tok_title} : (${anyOf(words.map(word => text(word, 'word', LIMITS.title, { required: true })))})`;
+  const key = text(project, 'project', LIMITS.key, { required: true });
+  // A project that has not sent anything yet simply has no records.
+  const known = await db.prepare('SELECT id FROM projects WHERE key = ?').bind(key).first();
+  if (!known) return [];
+  // CROSS JOIN fixes the order: starting from the project would read all of its records.
+  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.title, r.session FROM records_fts f CROSS JOIN records r ON r.ref = f.rowid
+    WHERE records_fts MATCH ? AND r.deleted = 0 AND r.project_id = ? ${includePrivate === true ? '' : `AND ${notPrivate('r.category')}`}
+    ORDER BY bm25(records_fts), r.occurred_at DESC LIMIT ${RELATED_ROWS}`).bind(match, known.id).all();
+  return results.map(row => ({ ref: toRef(row), type: row.type, title: row.title, session: row.session }));
 }

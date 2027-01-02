@@ -12,6 +12,7 @@ import { runSetup } from '../src/setup.mjs';
 import { runSwitch } from '../src/switch.mjs';
 import { runSnapshot } from '../src/snapshot.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { runOpenStats } from '../src/stats.mjs';
 import { startViewer } from '../src/ui-server.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-local-'));
@@ -61,6 +62,16 @@ test('a memory saved by one process is found by another and shown in the viewer'
     server.close();
     server.closeAllConnections();
   }
+});
+
+test('the stats command shows what agents opened', async () => {
+  const [{ ref }] = tool('search', { query: 'ISO strings', project: 'local:demo' }).items;
+  tool('get', { refs: [ref] });
+  const lines = [];
+  await runOpenStats(() => loadConfig(home), { log: line => lines.push(line) });
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[0], /1件、のべ 1回/);
+  assert.ok(lines[1].includes(`1回  ${ref} dates are ISO strings`));
 });
 
 test('records are copied to another store once, and deletions follow', async () => {
