@@ -1,15 +1,21 @@
 // Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN.
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, PRIVATE_CATEGORIES } from './classify.mjs';
+import { lastDays } from './days.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
 
 const PAGE = 50;
+const CHART_DAYS = 30;
+const NEXT_CHARS = 600;
 const REINDEX_BATCH = 100;
 const REINDEX_CHARS = 2000;
 const NONE = '-';
 const FROM = 'FROM records r LEFT JOIN projects p ON p.id = r.project_id';
+// A 'resolved' record carries the title of the caution it settles. Grouped first, so that it is read once.
+const SETTLED = ` LEFT JOIN (SELECT project_id, title, MAX(occurred_at) AS at FROM records WHERE deleted = 0 AND type = 'resolved' GROUP BY 1, 2) s
+  ON r.type = 'caution' AND s.project_id IS r.project_id AND s.title = r.title`;
 
 async function stats(db) {
   const group = async (column, from = 'FROM records r') => (await db.prepare(
@@ -22,6 +28,40 @@ async function stats(db) {
       SUM(occurred_at >= ?) AS today, SUM(occurred_at >= ?) AS week, MAX(occurred_at) AS latest
     FROM records WHERE deleted = 0`).bind(now - 86400000, now - 7 * 86400000).first();
   return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES, opened: await openStats(db), counts };
+}
+
+// Records per day for the chart, in the viewer's time zone (an IANA name). Empty days are included.
+// LEFT JOIN also fixes the join order: each day reads one range of records_by_time.
+async function activity(db, query) {
+  const { results } = await db.prepare(`SELECT d.value ->> 'day' AS day, COUNT(r.ref) AS count
+    FROM json_each(?) d LEFT JOIN records r
+      ON r.deleted = 0 AND r.occurred_at >= d.value ->> 'start' AND r.occurred_at < d.value ->> 'end'
+    GROUP BY d.key ORDER BY d.key`).bind(JSON.stringify(lastDays(CHART_DAYS, query.get('tz')))).all();
+  return { days: results };
+}
+
+// Sessions, the latest first. Each is named by its first turn, or its first record if it has no turn.
+async function sessions(db, query) {
+  const [, at, after] = /^(\d+):(.+)$/s.exec(query.get('before') ?? '') ?? [];
+  const cursor = at ? 'HAVING last_at < ? OR (last_at = ? AND session < ?)' : '';
+  const { results } = await db.prepare(`SELECT session, COUNT(*) AS count, MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at,
+      json_group_array(DISTINCT tool) AS tools, json_group_array(DISTINCT repo) AS repos
+    FROM records WHERE deleted = 0 AND session IS NOT NULL GROUP BY session ${cursor}
+    ORDER BY last_at DESC, session DESC LIMIT ${PAGE}`).bind(...(at ? [Number(at), Number(at), after] : [])).all();
+  if (!results.length) return { items: [], next: null };
+  const named = await db.prepare(`SELECT session, title, category FROM (
+      SELECT session, title, category, ROW_NUMBER() OVER (PARTITION BY session ORDER BY kind = 'turn' DESC, occurred_at, ref) AS place
+      FROM records WHERE deleted = 0 AND session IN (SELECT value FROM json_each(?))) WHERE place = 1`)
+    .bind(JSON.stringify(results.map(row => row.session))).all();
+  const names = new Map(named.results.map(row => [row.session, row]));
+  const known = list => JSON.parse(list).filter(Boolean);
+  return {
+    items: results.map(row => {
+      const { title = '', category = null } = names.get(row.session) ?? {};
+      return { ...row, tools: known(row.tools), repos: known(row.repos), title, category, private: PRIVATE_CATEGORIES.includes(category) };
+    }),
+    next: results.length === PAGE ? `${results.at(-1).last_at}:${results.at(-1).session}` : null,
+  };
 }
 
 function filters(query) {
@@ -38,6 +78,7 @@ function filters(query) {
   if ([1, 7, 30].includes(days)) { where.push('r.occurred_at >= ?'); values.push(Date.now() - days * 86400000); }
   const session = query.get('session');
   if (session) { where.push('r.session = ?'); values.push(session.slice(0, 200)); }
+  if (query.get('next_steps') === '1') where.push("r.next_steps <> ''");
   // The cursor carries the ref too: imported records often share a timestamp.
   const [at, ref] = (query.get('before') || '').split(':').map(Number);
   if (query.get('before') && Number.isFinite(at)) { where.push('(r.occurred_at, r.ref) < (?, ?)'); values.push(at, ref || 0); }
@@ -47,13 +88,20 @@ function filters(query) {
 async function list(db, query) {
   const { where, values } = filters(query);
   let from = FROM;
+  if (query.get('unresolved') === '1') {
+    from += SETTLED;
+    where.push('(s.at IS NULL OR s.at < r.occurred_at)');
+  }
+  // Long text is sent only to the view that shows it.
+  const steps = query.get('next_steps') === '1'
+    ? `, substr(r.next_steps, 1, ${NEXT_CHARS}) || CASE WHEN length(r.next_steps) > ${NEXT_CHARS} THEN '…' ELSE '' END AS next_steps` : '';
   const words = tokenize(text(query.get('q') ?? '', 'q', 300) ?? '').split(' ').filter(Boolean);
   if (words.length) {
     from += ' JOIN records_fts f ON f.rowid = r.ref';
     where.push('records_fts MATCH ?');
     values.push(words.map(w => `"${w.replaceAll('"', '""')}"`).join(' AND '));
   }
-  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, r.session, p.key AS project
+  const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, r.session, p.key AS project${steps}
     ${from} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.ref DESC LIMIT ${PAGE}`).bind(...values).all();
   return {
     items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
@@ -99,6 +147,8 @@ export function shareRepos(db, sessions) {
 
 export const UI_ROUTES = {
   'GET /ui/api/stats': async (request, db) => json(await stats(db)),
+  'GET /ui/api/activity': async (request, db) => json(await activity(db, new URL(request.url).searchParams)),
+  'GET /ui/api/sessions': async (request, db) => json(await sessions(db, new URL(request.url).searchParams)),
   'GET /ui/api/records': async (request, db) => json(await list(db, new URL(request.url).searchParams)),
   'GET /ui/api/record': async (request, db) => json(await detail(db, new URL(request.url).searchParams.get('ref') ?? '')),
   'POST /ui/api/delete': async (request, db) => json(await deleteRecord(db, String((await readJson(request)).ref))),
