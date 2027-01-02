@@ -25,7 +25,7 @@ button { cursor:pointer; }
 .day { margin:18px 0 4px; font-weight:700; color:var(--dim); }
 .active { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
 .active:empty { display:none; }
-.period .chip.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+.period .chip.on, .projects .chip.on { background:var(--accent); color:#fff; border-color:var(--accent); }
 @media (max-width:640px) { .groups { grid-template-columns:minmax(0,1fr); } input[size] { width:100%; } }
 .chip, .badge, .item { max-width:100%; overflow-wrap:anywhere; }
 .meta { color:var(--dim); font-size:12px; }
@@ -53,6 +53,9 @@ button.share:hover .name { color:var(--accent); text-decoration:underline; }
 .track { display:block; height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
 .fill { display:block; height:100%; min-width:2px; background:var(--accent); border-radius:4px; }
 .steps { margin:4px 0; padding-left:10px; border-left:2px solid var(--accent); white-space:pre-wrap; }
+.group { margin:18px 0 26px; }
+.group h3 { margin:0; padding-bottom:4px; font-size:16px; border-bottom:2px solid var(--line); overflow-wrap:anywhere; }
+.group .day { margin-top:10px; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 dialog { width:min(800px, 92vw); color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
 `;
@@ -165,30 +168,86 @@ function addRows(box, rows, make = item) {
   }
 }
 
-function activeBar() {
-  const bar = $('active');
+// Steps in one section per project, the most recent project first. A later page continues the sections already there.
+let stepCounts = new Map();
+function addSteps(box, rows) {
+  for (const row of rows) {
+    const name = row.project ?? '-';
+    let group = [...box.children].find(child => child.dataset.project === name);
+    if (!group) {
+      group = el('section', null, 'group');
+      group.dataset.project = name;
+      group.append(el('h3'));
+      box.append(group);
+    }
+    addRows(group, [row]);
+  }
+  for (const group of box.children) {
+    const name = group.dataset.project;
+    const loaded = group.querySelectorAll('.item').length;
+    const total = stepCounts.get(name) ?? loaded;
+    group.firstChild.replaceChildren(shown('project', name) + ' ',
+      el('span', total + '件' + (loaded < total ? '（' + loaded + '件を表示中）' : ''), 'meta'));
+  }
+}
+
+// The chips set the same project filter as the records tab, so the two cannot disagree.
+function stepChips(projects) {
+  stepCounts = new Map(projects.map(row => [row.name, row.count]));
+  const rows = [{ name: '', count: projects.reduce((sum, row) => sum + row.count, 0) }, ...projects];
+  // The chosen project stays visible even if nothing in it matches any more.
+  if (chosen.project && !stepCounts.has(chosen.project)) rows.push({ name: chosen.project, count: 0 });
+  const box = $('stepProjects');
+  const focused = box.contains(document.activeElement);
+  box.replaceChildren(...rows.map(row => {
+    const chip = el('button', (row.name ? shown('project', row.name) : '全部') + ' ' + row.count, 'chip');
+    chip.type = 'button';
+    chip.dataset.name = row.name;
+    chip.onclick = () => {
+      chosen.project = chosen.project === row.name ? '' : row.name;
+      syncChosen();
+      run(reload);
+    };
+    return chip;
+  }));
+  syncChosen();
+  if (focused) box.querySelector('.on').focus();
+}
+
+function activeBar(bar, skip) {
   bar.replaceChildren();
-  const add = (text, clear) => { const chip = el('button', text + ' ×', 'chip on'); chip.onclick = () => { clear(); syncChosen(); run(loadList); }; bar.append(chip); };
-  for (const [name, value] of Object.entries(chosen)) if (value) add(TITLES[name] + ': ' + shown(name, value), () => { chosen[name] = ''; });
+  const add = (text, clear) => { const chip = el('button', text + ' ×', 'chip on'); chip.onclick = () => { clear(); syncChosen(); run(reload); }; bar.append(chip); };
+  for (const [name, value] of Object.entries(chosen)) if (value && name !== skip) add(TITLES[name] + ': ' + shown(name, value), () => { chosen[name] = ''; });
   if (period) add('期間: ' + period + '日', () => { period = ''; syncPeriod(); });
   if (session) add('同じセッション', () => { session = ''; });
   if ($('q').value) add('検索: ' + $('q').value, () => { $('q').value = ''; });
 }
 function syncChosen() {
   for (const chip of document.querySelectorAll('#groups .chip')) chip.classList.toggle('on', chosen[chip.dataset.group] === chip.dataset.name);
+  for (const chip of $('stepProjects').children) {
+    const on = chip.dataset.name === (chosen.project || '');
+    chip.classList.toggle('on', on);
+    chip.setAttribute('aria-pressed', String(on));
+  }
 }
 function syncPeriod() {
   for (const chip of document.querySelectorAll('.period .chip')) chip.classList.toggle('on', chip.dataset.days === period);
 }
 
+// The filters of the records tab, as the API takes them.
+function conditions() {
+  const wanted = new URLSearchParams(Object.entries(chosen).filter(([, v]) => v));
+  if ($('q').value) wanted.set('q', $('q').value);
+  if (period) wanted.set('days', period);
+  if (session) wanted.set('session', session);
+  return wanted;
+}
+
 async function loadList(more) {
   // 'More' continues the last search, not whatever has been typed since.
   if (!more) {
-    query = new URLSearchParams(Object.entries(chosen).filter(([, v]) => v));
-    if ($('q').value) query.set('q', $('q').value);
-    if (period) query.set('days', period);
-    if (session) query.set('session', session);
-    activeBar();
+    query = conditions();
+    activeBar($('active'));
     // The old cursor does not belong to the new query, so 'more' waits for the new first page.
     next = null;
     $('more').hidden = true;
@@ -296,12 +355,20 @@ async function statsView() {
     grid(shares('tool', 10), shares('category', 10), shares('repo', 10))];
 }
 
+// The counts are asked for with the first page only, as later pages do not change them.
+function stepsPath(more) {
+  const wanted = conditions();
+  wanted.set('next_steps', '1');
+  if (!more) wanted.set('by_project', '1');
+  return 'records?' + wanted;
+}
+
 // Every tab but the records tab. A view either draws itself or lists pages of rows.
 const VIEWS = {
   stats: { title: '統計', note: '', render: statsView },
   sessions: { title: 'セッション', note: '押すと、そのセッションの記録に絞り込みます。', path: () => 'sessions?', make: sessionItem },
   decisions: { title: '決定事項', note: '種類が「決定」の記録です。', path: () => 'records?type=decision' },
-  steps: { title: '次の一手', note: '次にすることが書かれた記録です。', path: () => 'records?next_steps=1' },
+  steps: { title: '次の一手', note: '次にすることが書かれた記録です。「記録」タブの検索・期間などの絞り込みも反映します。', path: stepsPath, add: addSteps },
   cautions: { title: '注意', note: '種類が「注意」の記録です。', path: () => 'records?type=caution' + ($('unresolved').checked ? '&unresolved=1' : '') },
   projects: { title: 'プロジェクト', note: '押すと、その記録に絞り込みます。', render: () => [grid(shares('project'), shares('repo'))] },
 };
@@ -312,6 +379,7 @@ async function loadView(more) {
   const keep = view === VIEWS.sessions && !more;
   const epoch = sessionEpoch;
   if (!more) { clearRows($('viewList')); viewNext = null; $('viewMore').hidden = true; }
+  if (!more && view === VIEWS.steps) activeBar($('stepsActive'), 'project');
   $('viewNote').textContent = '読み込み中…';
   try {
     if (view.render) {
@@ -319,11 +387,12 @@ async function loadView(more) {
       if (mine === viewSeq) $('viewList').append(...nodes);
       return;
     }
-    const data = (keep && sessionPage) || await api(view.path() + (more ? '&before=' + encodeURIComponent(viewNext) : ''));
+    const data = (keep && sessionPage) || await api(view.path(more) + (more ? '&before=' + encodeURIComponent(viewNext) : ''));
     if (keep && epoch === sessionEpoch) sessionPage = data;
     if (mine !== viewSeq) return;
     viewNext = data.next;
-    addRows($('viewList'), data.items, view.make);
+    if (data.projects) stepChips(data.projects);
+    (view.add ?? addRows)($('viewList'), data.items, view.make);
     if (!more && !data.items.length) $('viewList').append(el('p', '該当する記録はありません。'));
     $('viewMore').hidden = !viewNext;
   } finally {
@@ -348,6 +417,9 @@ function selectTab(name) {
   $('view').setAttribute('aria-labelledby', 'tab-' + name);
   $('viewTitle').textContent = VIEWS[name].title;
   $('unresolvedBox').hidden = name !== 'cautions';
+  $('stepsBox').hidden = name !== 'steps';
+  // Counts from an earlier visit may belong to other filters.
+  $('stepProjects').replaceChildren();
 }
 
 async function open(ref) {
@@ -367,7 +439,7 @@ async function open(ref) {
     box.close();
     // The same record may be listed in the records tab and in another one.
     for (const row of document.querySelectorAll('.item')) if (row.dataset.ref === ref) row.remove();
-    await Promise.all([loadStats(), tab === 'sessions' && loadView()]);
+    await Promise.all([loadStats(), ['sessions', 'steps'].includes(tab) && loadView()]);
   });
   const buttons = [close, ' ', remove];
   if (record.session) {
@@ -507,7 +579,11 @@ const BODY = String.raw`
       <label id="unresolvedBox" hidden><input type="checkbox" id="unresolved" checked> 解決済みを除く</label>
       <button type="button" id="viewRefresh">更新</button>
     </div>
-    <p id="viewNote" class="meta" role="status"></p>
+    <div id="stepsBox" hidden>
+      <div id="stepsActive" class="active"></div>
+      <div id="stepProjects" class="bar projects" role="group" aria-label="プロジェクトで絞り込む"></div>
+    </div>
+    <p id="viewNote"class="meta" role="status"></p>
     <div id="viewList"></div>
     <button type="button" id="viewMore" hidden>さらに表示</button>
   </div>

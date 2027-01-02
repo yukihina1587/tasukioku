@@ -330,7 +330,25 @@ test('records can be limited to those with next steps', async () => {
   assert.ok(!('next_steps' in all[0]), 'the plain list stays as it was');
 });
 
-test('settled cautions can be left out of the records', async () => {
+test('next steps are counted per project under the same filters', async () => {
+  const a = await project('local:count-a');
+  const b = await project('local:count-b');
+  const turn = (n, project_id, extra) => ({ id: 'cp' + n, project_id, content_hash: 'h', session: 'count', occurred_at: Date.now() - 60000 + n * 1000, request: 'zebra ' + n, next_steps: 'go on', ...extra });
+  await send([], [turn(1, a), turn(2, a, { occurred_at: Date.now() - 3 * 86400000 }), turn(3, b, { request: 'giraffe' }), turn(4, b, { next_steps: '' })]);
+  const path = 'records?session=count&next_steps=1&by_project=1';
+  const counts = async extra => Object.fromEntries((await ui(path + extra)).projects.map(p => [p.name, p.count]));
+  const both = { 'local:count-a': 2, 'local:count-b': 1 };
+  assert.deepEqual(await counts(''), both);
+  assert.deepEqual(await counts('&days=1'), { 'local:count-a': 1, 'local:count-b': 1 });
+  assert.deepEqual(await counts('&q=zebra'), { 'local:count-a': 2 });
+  const chosen = await ui(path + '&project=local:count-b');
+  assert.deepEqual(chosen.items.map(i => i.title), ['giraffe']);
+  assert.deepEqual(await counts('&project=local:count-b'), both, 'a chosen project does not hide the others');
+  assert.deepEqual(await counts('&before=1:1'), both, 'the page does not change the counts');
+  assert.ok(!('projects' in await ui('records?next_steps=1')), 'only on request');
+});
+
+test('settled cautions can be left out of the records',async () => {
   const id = await project('local:open-cautions');
   const other = await project('local:other-cautions');
   const at = Date.now() - 60000;
