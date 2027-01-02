@@ -285,7 +285,7 @@ function dayChart(days) {
 }
 
 async function statsView() {
-  const { days } = await api('activity?tz=' + -new Date().getTimezoneOffset());
+  const { days } = await api('activity?tz=' + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone));
   const tiles = el('div', null, 'tiles');
   for (const [name, count] of [['全期間', latest.counts.total], ['7日', latest.counts.week ?? 0], ['30日', days.reduce((sum, day) => sum + day.count, 0)]]) {
     const tile = el('div', name, 'card meta');

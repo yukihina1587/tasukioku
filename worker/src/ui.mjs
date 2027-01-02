@@ -1,14 +1,13 @@
 // Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN.
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, PRIVATE_CATEGORIES } from './classify.mjs';
+import { lastDays } from './days.mjs';
 import { HttpError, json, readJson, text } from './http.mjs';
 import { openCount, openStats } from './opens.mjs';
 import { deleteRecord, getRecords, toRef } from './store.mjs';
 
 const PAGE = 50;
-const DAY_MS = 86400000;
 const CHART_DAYS = 30;
-const MAX_TZ_MINUTES = 14 * 60;
 const NEXT_CHARS = 600;
 const REINDEX_BATCH = 100;
 const REINDEX_CHARS = 2000;
@@ -31,18 +30,14 @@ async function stats(db) {
   return { repo, category, kind, type, tool, project, pending, private: PRIVATE_CATEGORIES, opened: await openStats(db), counts };
 }
 
-// Records per day for the chart, in the viewer's time zone (minutes east of UTC). Empty days are included.
+// Records per day for the chart, in the viewer's time zone (an IANA name). Empty days are included.
+// LEFT JOIN also fixes the join order: each day reads one range of records_by_time.
 async function activity(db, query) {
-  const tz = Number(query.get('tz'));
-  const shift = (Number.isInteger(tz) && Math.abs(tz) <= MAX_TZ_MINUTES ? tz : 0) * 60000;
-  const today = Math.floor((Date.now() + shift) / DAY_MS);
-  const first = today - CHART_DAYS + 1;
-  const { results } = await db.prepare(`SELECT CAST((occurred_at + ?) / ${DAY_MS} AS INTEGER) AS day, COUNT(*) AS count
-    FROM records WHERE deleted = 0 AND occurred_at >= ? AND occurred_at < ? GROUP BY 1`)
-    .bind(shift, first * DAY_MS - shift, (today + 1) * DAY_MS - shift).all();
-  const counts = new Map(results.map(row => [row.day, row.count]));
-  return { days: Array.from({ length: CHART_DAYS }, (_, i) => ({
-    day: new Date((first + i) * DAY_MS).toISOString().slice(0, 10), count: counts.get(first + i) ?? 0 })) };
+  const { results } = await db.prepare(`SELECT d.value ->> 'day' AS day, COUNT(r.ref) AS count
+    FROM json_each(?) d LEFT JOIN records r
+      ON r.deleted = 0 AND r.occurred_at >= d.value ->> 'start' AND r.occurred_at < d.value ->> 'end'
+    GROUP BY d.key ORDER BY d.key`).bind(JSON.stringify(lastDays(CHART_DAYS, query.get('tz')))).all();
+  return { days: results };
 }
 
 // Sessions, the latest first. Each is named by its first turn, or its first record if it has no turn.

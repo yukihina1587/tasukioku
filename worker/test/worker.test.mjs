@@ -276,11 +276,12 @@ test('the daily chart has 30 days in the time zone of the viewer', async () => {
   const utc = (await ui('activity')).days;
   assert.equal(count(utc, key(noon)), count(before, key(noon)) + 1);
   assert.equal(total(utc), total(before) + 1, 'older records are left out');
-  const east = (await ui('activity?tz=840')).days;
+  const east = (await ui('activity?tz=Pacific%2FKiritimati')).days;
   assert.equal(count(east, key(noon + day)), 1);
   assert.equal(count(east, key(noon)), 0);
-  assert.deepEqual((await ui('activity?tz=99999')).days, utc, 'an impossible zone is ignored');
-  assert.deepEqual((await ui('activity?tz=x')).days, utc);
+  for (const zone of ['', 'x', '99999', 'Mars%2FBase']) {
+    assert.deepEqual((await ui('activity?tz=' + zone)).days, utc, 'an unknown zone means UTC');
+  }
 });
 
 test('sessions are listed with their count, tools and first request, in pages', async () => {
