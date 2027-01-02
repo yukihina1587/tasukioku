@@ -3,6 +3,7 @@
 import { maskPatterns } from '../../spec/mask.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo } from './classify.mjs';
+import { dropGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS, projectId } from './store.mjs';
 
@@ -46,7 +47,10 @@ export async function logTurn(db, args) {
     .bind(id, project, title, body, result, next, id.slice(4), Date.now(), tokenize(title), tokenize([body, ...files].join('\n')), tool,
       JSON.stringify(files), inferRepo(files, key), categorize(title, body))
     .first();
-  if (added) return { ref: `t${added.ref}`, status: 'recorded' };
+  if (added) {
+    dropGuesses(db);
+    return { ref: `t${added.ref}`, status: 'recorded' };
+  }
   const before = await db.prepare(`SELECT ref, deleted FROM records WHERE kind = 'turn' AND ext_id = ?`).bind(id).first();
   return { ref: `t${before.ref}`, status: before.deleted ? 'deleted' : 'duplicate' };
 }

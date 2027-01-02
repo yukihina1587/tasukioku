@@ -38,7 +38,7 @@ export function categorize(title, body, files = []) {
 }
 
 // Folder names that hold several repositories.
-const PARENTS = new Set(['repos', 'repositories', 'repositries', 'projects', 'workspace']);
+export const PARENTS = new Set(['repos', 'repositories', 'repositries', 'projects', 'workspace']);
 
 // Stands for "no repository" in the viewer. Names are single path parts, so none can contain a slash.
 export const NO_REPO = '/';

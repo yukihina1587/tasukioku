@@ -24,6 +24,7 @@ button { cursor:pointer; }
 .item .title { font-weight:600; }
 .badge { display:inline-block; padding:0 7px; margin-right:5px; border:1px solid var(--line); border-radius:99px; font-size:12px; color:var(--dim); }
 .badge.tool { color:var(--accent); border-color:var(--accent); }
+.badge.guess { border-style:dashed; }
 .day { margin:18px 0 4px; font-weight:700; color:var(--dim); }
 .active { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
 .active:empty { display:none; }
@@ -81,6 +82,9 @@ const shown = (group, name) => {
   if (group === 'repo') return name === NO_REPO ? 'リポジトリなし' : name;
   return TRANSLATED.includes(group) || name === '-' ? label(name) : name;
 };
+// A guessed repository always says so, and what the guess is based on.
+const BASES = { path:'ファイルのパス', session:'同じセッション' };
+const repoText = row => row.repo_guess ? row.repo + '（推測: ' + BASES[row.repo_guess] + '）' : row.repo;
 let query = new URLSearchParams();
 let period = '';
 let session = '';
@@ -143,7 +147,7 @@ function item(row) {
   const button = el('button', null, 'item card');
   button.dataset.ref = row.ref;
   const badges = el('div');
-  for (const [text, cls] of [[row.tool, 'badge tool'], [label(row.kind), 'badge'], [row.type && label(row.type), 'badge'], [row.repo, 'badge']])
+  for (const [text, cls] of [[row.tool, 'badge tool'], [label(row.kind), 'badge'], [row.type && label(row.type), 'badge'], [repoText(row), row.repo_guess ? 'badge guess' : 'badge']])
     if (text) badges.append(el('span', text, cls));
   button.append(badges);
   button.append(el('div', titleOf(row), 'title'));
@@ -159,6 +163,7 @@ function sessionItem(row) {
   const badges = el('div');
   for (const name of row.tools) badges.append(el('span', name, 'badge tool'));
   for (const name of row.repos) badges.append(el('span', name, 'badge'));
+  for (const name of row.guessed_repos) badges.append(el('span', name + '（推測）', 'badge guess'));
   button.append(badges, el('div', titleOf(row) || '（題名なし）', 'title'),
     el('div', [row.count + '件', ago(row.last_at), when(row.first_at) + ' 〜 ' + when(row.last_at)].join(' ・ '), 'meta'));
   button.onclick = () => showRecords({}, row.session);
@@ -315,6 +320,7 @@ function shares(group, limit) {
   for (const row of rows) card.append(share(shown(group, row.name), row.count, total, { [group]: row.name }));
   const rest = total - rows.reduce((sum, row) => sum + row.count, 0);
   if (rest > 0) card.append(share('そのほか', rest, total));
+  if (group === 'repo' && latest.guessed) card.append(el('p', '推測したリポジトリの記録 ' + latest.guessed + ' 件を含みます。', 'meta'));
   if (!total) card.append(el('p', '記録はありません。', 'meta'));
   return card;
 }
@@ -439,7 +445,7 @@ function selectTab(name) {
 async function open(ref) {
   const record = await api('record?ref=' + encodeURIComponent(ref));
   const box = $('detail');
-  const meta = [when(record.occurred_at), record.repo, record.tool, record.device, ref, record.opened && 'AI が開いた回数 ' + record.opened].filter(Boolean).join(' ・ ');
+  const meta = [when(record.occurred_at), repoText(record), record.tool, record.device, ref, record.opened && 'AI が開いた回数 ' + record.opened].filter(Boolean).join(' ・ ');
   const parts = [el('h3', record.title), el('div', meta, 'meta'), el('pre', record.body)];
   if (record.files.length) parts.push(el('div', 'ファイル: ' + record.files.join(', '), 'meta'));
   const close = el('button', '閉じる');
@@ -582,7 +588,7 @@ const BODY = String.raw`
     <button type="button" class="chip" data-days="30">30日</button>
   </div>
   <div id="groups" class="groups"></div>
-  <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。</p>
+  <p class="meta">分類とリポジトリは、言葉とファイルのパスからの推定です。保存時にリポジトリが決まらなかった記録は、表示する時に推測し、「推測」と付けます。</p>
   <div id="active" class="active"></div>
   <div id="list"></div>
   <button id="more" hidden>さらに表示</button>

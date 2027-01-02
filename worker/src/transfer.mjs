@@ -1,5 +1,6 @@
 // Copying records between servers (this PC and Cloudflare). Running it again changes nothing.
 import { tokenize } from '../../spec/tokenize.mjs';
+import { dropGuesses } from './guess.mjs';
 import { HttpError, text } from './http.mjs';
 import { LIMITS } from './store.mjs';
 
@@ -72,6 +73,7 @@ export async function importRecords(db, payload) {
     WHERE records.deleted = 0 AND (excluded.deleted = 1 OR excluded.occurred_at > records.occurred_at)`);
   if (rows.length) {
     await db.batch(rows.map(({ row, project }) => insert.bind(...COLUMNS.map(c => (c === 'project_id' ? projects.get(project) ?? null : row[c])))));
+    dropGuesses(db);
   }
   return { received: rows.length };
 }

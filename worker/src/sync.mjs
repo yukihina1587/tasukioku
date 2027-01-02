@@ -1,4 +1,5 @@
 import { categorize, inferRepo } from './classify.mjs';
+import { dropGuesses } from './guess.mjs';
 import { shareRepos } from './ui.mjs';
 import { tokenize } from '../../spec/tokenize.mjs';
 import { HttpError, text } from './http.mjs';
@@ -89,9 +90,14 @@ export async function syncBatch(db, payload) {
   });
   // A storage failure throws, so the client keeps the data and retries the whole batch.
   if (writes.length) {
-    await db.batch(writes);
-    const sessions = [...new Set(records.map(r => r.session).filter(Boolean))];
-    if (sessions.length) await shareRepos(db, sessions);
+    try {
+      await db.batch(writes);
+      const sessions = [...new Set(records.map(r => r.session).filter(Boolean))];
+      if (sessions.length) await shareRepos(db, sessions);
+    } finally {
+      // Also when only the second step fails, as the records are stored by then.
+      dropGuesses(db);
+    }
   }
   return { results };
 }
