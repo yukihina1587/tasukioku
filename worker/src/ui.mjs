@@ -1,4 +1,4 @@
-// Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN.
+// Read, filter and delete records for the browser viewer. Every route needs MCP_TOKEN or a Cloudflare Access sign-in.
 import { tokenize } from '../../spec/tokenize.mjs';
 import { categorize, inferRepo, NO_REPO, PRIVATE_CATEGORIES } from './classify.mjs';
 import { lastDays } from './days.mjs';

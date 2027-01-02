@@ -13,6 +13,39 @@
 
 ページ自体にはデータがありません。鍵はページを開いている間だけ保持するため、読み込み直すと再入力になります。鍵を知っている人は記録を読んで削除できるので、人に渡さないでください。
 
+## 鍵を貼らずに開く（Cloudflare Access、任意）
+
+Cloudflare Access のログインを通った人には、鍵の入力なしで一覧を開けます。設定しなければ、これまでどおり鍵が必要です。
+
+**Access の対象は `/ui` だけにします。** ホスト全体を対象にすると、`/mcp` と `/v1/*` を使う AI ツールや同期が Access のログインに止められます。Worker の設定画面で `workers.dev` の Access を有効にすると全体が対象になるので、使わないでください。
+
+1. Cloudflare の Zero Trust で、Self-hosted のアプリケーションを追加します。対象は Worker のホスト名、パスは `ui` です。
+2. ポリシーは Allow を1つだけ作り、自分のメールアドレスを指定します。
+3. アプリの AUD タグと、チームドメイン（`<team>.cloudflareaccess.com`）を控えます。
+4. Worker に3つの値を登録します。値は入力を求められてから打ちます。リポジトリには残らず、次のデプロイでも消えません。
+
+   ```bash
+   cd worker
+   npx wrangler secret put ACCESS_TEAM_DOMAIN   # <team>.cloudflareaccess.com（https:// は付けない）
+   npx wrangler secret put ACCESS_AUD           # AUD タグ
+   npx wrangler secret put ALLOWED_EMAILS       # 許可するメールアドレス。複数ならカンマ区切り
+   ```
+
+5. 対象の範囲を確かめます。
+
+   ```bash
+   curl -sI <URL>/ui                              # Access への転送（302）
+   curl -sI <URL>/ui/api/session                  # 同じく 302。違う場合は、パス ui/* も対象に加える
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST <URL>/mcp   # 401。302 なら対象が広すぎる
+   ```
+
+知っておくこと:
+
+- Worker は Access の署名、発行元、AUD、期限、メールアドレスを自分でも確かめます（大文字と小文字は区別しません）。1つでも合わない、設定が足りない、公開鍵を取得できない場合は、鍵の入力に戻ります。理由は Worker のログに `Access sign-in refused: …` と出ます。
+- ログインした人は、鍵を持つ人と同じく、画面で記録を読んで削除できます。`/mcp` と `/v1/*` は、ログインしていても鍵が必要です。
+- 一覧を開いたままログインの期限が切れると、読み込みに失敗します。ページを読み込み直してください。
+- **CLI への影響**: `rules` コマンドと、`stats` の AI が記録を開いた回数の表示は `/ui/api/*` を使うため、`/ui` を Access の対象にすると Cloudflare 版では動きません。使い続けるなら、Worker に画面専用の独自ドメインを足し、Access はそのドメインだけに掛けます。`endpoint` は元の住所のままにします。
+
 ## できること
 
 - 記録を新しい順に見る、検索する
