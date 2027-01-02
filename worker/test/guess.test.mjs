@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openLocalDb } from '../../agent/src/local-db.mjs';
 import { NO_REPO } from '../src/classify.mjs';
+import { titleGuesser } from '../src/guess.mjs';
 import { logTurn } from '../src/log.mjs';
-import { resolveProject } from '../src/store.mjs';
+import { resolveProject, saveMemory, updateMemory } from '../src/store.mjs';
 import { syncBatch } from '../src/sync.mjs';
 import { importRecords } from '../src/transfer.mjs';
 import { UI_ROUTES } from '../src/ui.mjs';
@@ -125,4 +126,87 @@ test('a request does not wait for guesses that never come, and a failure is not 
   replace(async () => { throw new Error('no database'); });
   await assert.rejects(get(db, 'records?repo=alpha'), /no database/);
   assert.deepEqual(titles(await get(db, 'records?repo=alpha')), ['row 2', 'row 1']);
+});
+
+test('a title names a repository only when the name is distinctive and the only one', () => {
+  const guess = titleGuesser(['Irodori-CPU', 'shared-memory', 'alpha', 'next.js', 'docs', 'android', 'memo', '.claude', 'api', '2026']);
+  for (const [title, repo] of [
+    ['irodori-cpuの音声合成を試す', 'Irodori-CPU'], ['「shared-memory」を更新', 'shared-memory'], ['alpha: fix alpha', 'alpha'], ['next.js の更新', 'next.js'],
+    ['Tasukiokuの画面を直す', 'tasukioku'], ['tasukiroku と tasuki-memory の改名', 'tasukioku'], ['claude-mem から shared-memory へ移す', 'shared-memory'],
+    ['alpha と shared-memory を比べる', null], ['alpha-tools を直す', null], ['my_alpha と alphabet', null], ['nextajs', null],
+    ['docs と android と memo と .claude と api の整理 2026', null], ['画面を直す', null], ['', null],
+  ]) assert.equal(guess(title), repo, title);
+  assert.equal(titleGuesser([])('claude-mem を入れる'), null, 'an alias needs the repository it stands for');
+  assert.equal(titleGuesser(['shared-memory', 'claude-mem'])('claude-mem を直す'), 'claude-mem', 'a stored name is not an alias');
+  assert.equal(titleGuesser(['Tasukioku'])('tasukiroku を直す'), 'Tasukioku', 'spelled as it is stored');
+});
+
+test('a dot inside a longer name is not the end of a name in a title, but a period is', () => {
+  assert.equal(titleGuesser(['next'])('next.js の更新'), null);
+  assert.equal(titleGuesser(['next', 'next.js'])('next.js の更新'), 'next.js');
+  const guess = titleGuesser(['alpha']);
+  for (const [title, repo] of [
+    ['foo.alpha を直す', null], ['alpha.js を直す', null],
+    ['fix alpha.', 'alpha'], ['Fix alpha. Next, the docs', 'alpha'], ['Done. alpha を直す', 'alpha'], ['alpha.を直す', 'alpha'],
+  ]) assert.equal(guess(title), repo, title);
+});
+
+test('stored names that differ only in case are not guessed from a title', () => {
+  for (const names of [['FooBar', 'foobar', 'alpha'], ['foobar', 'FooBar', 'alpha'], ['FooBar', 'FOOBAR', 'alpha']]) {
+    const guess = titleGuesser(names);
+    for (const [title, repo] of [['foobar を直す', null], ['FooBar を直す', null], ['alpha を直す', 'alpha'], ['FooBar と alpha', 'alpha']]) {
+      assert.equal(guess(title), repo, `${names}: ${title}`);
+    }
+  }
+  assert.equal(titleGuesser(['Tasukioku', 'tasukioku'])('tasukiroku を直す'), null, 'an alias does not choose one of them');
+  assert.equal(titleGuesser(['shared-memory', 'Claude-Mem', 'claude-mem'])('claude-mem を直す'), null, 'nor does it replace them');
+});
+
+test('a title is used after paths and the session, and counts and filters like the other guesses', async t => {
+  const db = fresh(t);
+  const named = { title: 'alpha を直す' };
+  await importRecords(db, { records: [
+    row(1, 'alpha'),
+    row(2, 'beta', [], { session: 's' }),
+    row(3, null, [], named),
+    row(4, null, [], { ...named, session: 's' }),
+    row(5, null, ['beta/a.js'], named),
+    row(6, null, ['alpha/a.js', 'beta/a.js'], named),
+    row(7, null, [], { title: 'alpha と beta' }),
+    row(8, null, [], { title: '整理', body: 'alpha' }),
+    row(9, null, [], { ...named, category: 'health' }),
+    row(10, null, [], { title: 'tasukioku の設計', session: 'alone', next_steps: 'go on' }),
+  ] });
+  const expected = [['alpha', undefined], ['beta', undefined], ['alpha', 'title'], ['beta', 'session'], ['beta', 'path'],
+    // Paths that disagree, two names, a name only in the body, and a title that is held back.
+    [null, undefined], [null, undefined], [null, undefined], [null, undefined], ['tasukioku', 'title']];
+  const shown = data => [...data.items].reverse().map(i => [i.repo, i.repo_guess]);
+  // First a page that guesses only for its own records, then one that uses the kept guesses.
+  const plain = await get(db, 'records');
+  assert.deepEqual(shown(plain), expected);
+  const counted = await get(db, 'records?by_repo=1');
+  assert.deepEqual(shown(counted), expected);
+
+  const counts = { alpha: 2, beta: 3, tasukioku: 1, [NO_REPO]: 4 };
+  const byName = list => Object.fromEntries(list.map(r => [r.name, r.count]));
+  assert.deepEqual(byName(counted.repos), counts);
+  const stats = await get(db, 'stats');
+  assert.deepEqual([byName(stats.repo), stats.guessed], [counts, 4]);
+  for (const [name, count] of Object.entries(counts)) assert.equal((await get(db, 'records?repo=' + encodeURIComponent(name))).items.length, count, name);
+  assert.deepEqual(titles(await get(db, 'records?next_steps=1&repo=tasukioku')), ['tasukioku の設計']);
+
+  const detail = await get(db, 'record?ref=' + plain.items[0].ref);
+  assert.deepEqual([detail.repo, detail.repo_guess], ['tasukioku', 'title']);
+  const session = (await get(db, 'sessions')).items.find(i => i.session === 'alone');
+  assert.deepEqual([session.repos, session.guessed_repos], [[], ['tasukioku']]);
+});
+
+test('saving or renaming a note drops the kept guesses', async t => {
+  const db = fresh(t);
+  const count = async () => (await get(db, 'stats')).guessed;
+  assert.equal(await count(), 0);
+  const { ref, version } = await saveMemory(db, { title: 'tasukioku の設計', body: 'x' });
+  assert.equal(await count(), 1);
+  await updateMemory(db, { ref, base_version: version, title: '設計' });
+  assert.equal(await count(), 0);
 });

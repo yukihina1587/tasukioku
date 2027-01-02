@@ -1,12 +1,21 @@
 // Guesses the repository of records stored without one, for the viewer only. Nothing is written:
 // a guess is made again for each answer, or kept in memory for a short time, and always comes with what it is based on.
-import { NO_REPO, PARENTS } from './classify.mjs';
+import { NO_REPO, notPrivate, PARENTS } from './classify.mjs';
 
 // Parent folders whose children are repositories by name. Below the others, such as workspace, only a known name counts.
 const HOLDERS = new Set(['repos', 'repositories', 'repositries']);
 // Folders found inside many repositories. At the start of a relative path they say nothing, even if a repository has that name.
 const COMMON = new Set(['src', 'lib', 'app', 'apps', 'docs', 'doc', 'test', 'tests', 'scripts', 'public', 'assets', 'dist', 'build', 'bin',
   'config', 'packages', 'server', 'client', 'api', 'core', 'web', 'frontend', 'backend', 'common', 'shared', 'tools', 'plugins', 'modules']);
+// Names that are also everyday words in a title, so that they do not say which repository it is about.
+const GENERIC = new Set([...COMMON, ...PARENTS, 'android', 'windows', 'linux', 'memo', 'memos', 'note', 'notes', 'blog', 'demo', 'sample', 'samples',
+  'example', 'examples', 'template', 'templates', 'sandbox', 'playground', 'project', 'repo', 'repository', 'website', 'site', 'home', 'main',
+  'data', 'database', 'design', 'github', 'settings', 'setup', 'skills', 'agent', 'agents', 'claude', 'codex', 'worker', 'viewer', 'dashboard']);
+const TITLE_NAME_MIN = 4;
+// This product can be named in a title before any record is stored with it as the repository.
+const BUILT_IN = ['tasukioku'];
+// Other spellings and earlier names. One counts only if the name it stands for is known, and not if it is a stored repository itself.
+const ALIASES = [['tasukiroku', 'tasukioku'], ['tasuki-memory', 'tasukioku'], ['claude-mem', 'shared-memory']];
 const ABSOLUTE = /^(?:[\\/~$%]|[a-z][a-z0-9+.-]*:)/i;
 // Two of three votes: 1 of 1 and 2 of 3 decide, 1 of 2 and 3 of 5 do not. The query below uses the same rule.
 const isClear = (votes, total) => votes * 3 >= total * 2;
@@ -59,6 +68,32 @@ export function repoFromPaths(files, known) {
   return isClear(count, total) ? { repo: name, conflict: false } : { repo: null, conflict: true };
 }
 
+// Settings folders, everyday words, and names that are short or have no letters, such as a year, are not looked for in titles.
+const isDistinctive = name => name.length >= TITLE_NAME_MIN && !name.startsWith('.') && !GENERIC.has(name) && /\p{L}/u.test(name);
+
+// Makes a function that gives the one repository a title names, or null if it names none or several.
+export function titleGuesser(names) {
+  const known = knownNames(names);
+  // Stored names that differ only in case cannot be told apart in a title. They stay as targets without a repository,
+  // so that no alias takes their place.
+  const ambiguous = new Set(names.filter(name => known.get(name.toLowerCase()) !== name).map(name => name.toLowerCase()));
+  const targets = new Map();
+  for (const name of [...names, ...BUILT_IN]) {
+    const lower = name.toLowerCase();
+    if (isDistinctive(lower)) targets.set(lower, ambiguous.has(lower) ? null : known.get(lower) ?? name);
+  }
+  for (const [alias, name] of ALIASES) if (!targets.has(alias) && targets.has(name)) targets.set(alias, targets.get(name));
+  // The longest first. A name inside a longer one, such as alpha in alpha-tools, does not count, but Japanese may follow without a space.
+  // A dot between such characters joins them too, as in next.js, but one that ends a sentence does not.
+  const choices = [...targets.keys()].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(`(?<![a-z0-9_-]|[a-z0-9_-]\\.)(?:${choices.join('|')})(?!\\.?[a-z0-9_-])`, 'g');
+  return title => {
+    const found = new Set(Array.from(title.toLowerCase().matchAll(pattern), ([name]) => targets.get(name)));
+    found.delete(null);
+    return found.size === 1 ? [...found][0] : null;
+  };
+}
+
 // Steps from one name to the next in records_by_repo, so it reads about one row per repository, not per record.
 async function storedRepos(db) {
   const { results } = await db.prepare(`WITH RECURSIVE names(name) AS (
@@ -71,37 +106,45 @@ async function storedRepos(db) {
 
 const SCOPES = {
   refs: 'AND ref IN (SELECT value FROM json_each(?))',
-  // The majority of a session is already among its repositories, so only paths can name another one.
-  sessions: "AND session IN (SELECT value FROM json_each(?)) AND files <> '[]'",
+  sessions: 'AND session IN (SELECT value FROM json_each(?))',
   session: 'AND session = ?',
   since: 'AND occurred_at >= ?',
 };
 
-// Guesses as ref => { repo, from, session }, where from is 'path' or 'session'. Without a scope, for every record
+// Guesses as ref => { repo, from, session }, where from is 'path', 'session' or 'title'. Without a scope, for every record
 // that lacks a repository. A scope reads less but never guesses differently, so a page and the counts agree.
 // The + keeps a condition off the index: the given records, or the records of a session, are the shorter way in.
 // A start time is the exception, as records_by_repo is ordered by time.
+// The viewer holds back the titles of private records, so they are not used: a guess would tell what such a title says.
 export async function guessRepos(db, scope, value) {
   if (Array.isArray(value) && !value.length) return new Map();
   const off = scope && scope !== 'since' ? '+' : '';
   const { results } = await db.prepare(`WITH loose AS (
-      SELECT ref, session, files FROM records
-      WHERE ${off}deleted = 0 AND ${off}repo IS NULL AND (session IS NOT NULL OR files <> '[]') ${scope ? SCOPES[scope] : ''}),
+      SELECT ref, session, files, CASE WHEN ${notPrivate('category')} THEN title ELSE '' END AS title FROM records
+      WHERE ${off}deleted = 0 AND ${off}repo IS NULL ${scope ? SCOPES[scope] : ''}),
     counted AS (
       SELECT session, repo, COUNT(*) AS votes FROM records
       WHERE session IN (SELECT session FROM loose) AND +deleted = 0 AND +repo IS NOT NULL GROUP BY session, repo),
     chosen AS (
       SELECT session, repo FROM (SELECT session, repo, votes, SUM(votes) OVER (PARTITION BY session) AS total FROM counted)
       WHERE votes * 3 >= total * 2)
-    SELECT l.ref, l.session, l.files, c.repo AS session_repo FROM loose l LEFT JOIN chosen c ON c.session = l.session
-    WHERE l.files <> '[]' OR c.repo IS NOT NULL`).bind(...(scope ? [Array.isArray(value) ? JSON.stringify(value) : value] : [])).all();
-  const known = knownNames(results.some(row => row.files !== '[]') ? await storedRepos(db) : []);
+    SELECT l.ref, l.session, l.files, l.title, c.repo AS session_repo FROM loose l LEFT JOIN chosen c ON c.session = l.session
+    WHERE l.files <> '[]' OR l.title <> '' OR c.repo IS NOT NULL`).bind(...(scope ? [Array.isArray(value) ? JSON.stringify(value) : value] : [])).all();
+  if (!results.length) return new Map();
+  const names = await storedRepos(db);
+  const known = knownNames(names);
+  const fromTitle = titleGuesser(names);
   const guesses = new Map();
-  for (const { ref, session, files, session_repo: shared } of results) {
+  for (const { ref, session, files, title, session_repo: shared } of results) {
     const { repo, conflict } = repoFromPaths(JSON.parse(files), known);
+    // Files that point to several repositories, or to unknown folders, are not overruled by the session or the title.
+    if (conflict) continue;
     if (repo) guesses.set(ref, { repo, from: 'path', session });
-    // Files that point to several repositories, or to unknown folders, are not overruled by the session.
-    else if (!conflict && shared) guesses.set(ref, { repo: shared, from: 'session', session });
+    else if (shared) guesses.set(ref, { repo: shared, from: 'session', session });
+    else {
+      const named = fromTitle(title);
+      if (named) guesses.set(ref, { repo: named, from: 'title', session });
+    }
   }
   return guesses;
 }
