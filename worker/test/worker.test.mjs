@@ -1,4 +1,5 @@
 import { inferRepo, NO_REPO } from '../src/classify.mjs';
+import { knownNames, repoFromPaths } from '../src/guess.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -370,6 +371,99 @@ test("a repository called '-' is kept apart from records without a repository", 
   const stats = new Map((await ui('stats')).repo.map(r => [r.name, r.count]));
   assert.equal(stats.get('-'), 1);
   assert.ok(stats.get(NO_REPO) >= 2);
+});
+
+test('a repository is guessed from paths only when they agree', () => {
+  const known = knownNames(['alpha', 'Beta', 'src']);
+  const guess = (...files) => repoFromPaths(files, known);
+  const found = repo => ({ repo, conflict: false });
+  const conflict = { repo: null, conflict: true };
+  assert.deepEqual(guess('C:\\Users\\u\\Repositries\\gamma\\src\\a.js'), found('gamma'));
+  assert.deepEqual(guess('/home/u/Repositories/gamma/projects/a.md'), found('gamma'), 'the outer folder, not one inside the repository');
+  assert.deepEqual(guess('/home/u/workspace/repos/gamma/a.js'), found('gamma'), 'a parent folder inside another');
+  assert.deepEqual(guess('/home/u/repos/beta/a.js'), found('Beta'), 'spelled as it is stored');
+  assert.deepEqual(guess('alpha/worker/a.js', './alpha/b.js'), found('alpha'));
+  for (const file of ['gamma/a.js', 'alpha', 'src/a.js', '/opt/alpha/a.js', '/home/u/Repositries/notes.md', '/home/u/Repositries/.git/config',
+    '/home/u/workspace/gamma/a.js', '/home/u/.claude/projects/alpha/a.md']) assert.deepEqual(guess(file), found(null), file);
+  assert.deepEqual(guess('alpha/a.js', 'beta/a.js'), conflict);
+  assert.deepEqual(guess('alpha/a.js', 'alpha/b.js', 'beta/a.js'), found('alpha'), 'two of three are enough');
+  assert.deepEqual(guess('alpha/a.js', 'alpha/b.js', 'alpha/c.js', 'beta/a.js', 'beta/b.js'), conflict);
+});
+
+// Imported records keep a missing repository, while a sync fills it from the session.
+const load = async records => assert.equal((await call('/v1/import', 'sync-t', { records })).status, 200);
+
+test('guessed repositories count and filter like stored ones, and are never stored', async () => {
+  const at = Date.now() - 60000;
+  const row = (n, session, repo, files = [], extra) => ({ ext_id: 'gs' + n, kind: 'turn', project: 'local:guess', title: 'guess ' + n, body: 'x',
+    next_steps: 'go on', tool: 'guess', category: 'tech', session, repo, files: JSON.stringify(files), occurred_at: at + n, ...extra });
+  const before = await ui('stats');
+  await load([
+    row(1, 'gs-clear', 'guess-a'), row(2, 'gs-clear', 'guess-a'), row(3, 'gs-clear', 'guess-b'), row(4, 'gs-clear', null),
+    row(5, 'gs-tie', 'guess-a'), row(6, 'gs-tie', 'guess-b'), row(7, 'gs-tie', null),
+    row(8, null, null, ['C:/w/Repositries/guess-c/src/a.js']),
+    row(9, 'gs-clear', null, ['guess-b/a.js']),
+    row(10, 'gs-clear', null, ['guess-a/a.js', 'guess-b/a.js']),
+    row(11, null, null, [], { next_steps: null }),
+  ]);
+  const path = 'records?tool=guess';
+  const all = (await ui(path)).items;
+  const by = new Map(all.map(i => [i.title, [i.repo, i.repo_guess]]));
+  assert.deepEqual(by.get('guess 1'), ['guess-a', undefined], 'a stored repository is not marked');
+  assert.deepEqual(by.get('guess 4'), ['guess-a', 'session']);
+  assert.deepEqual(by.get('guess 8'), ['guess-c', 'path']);
+  assert.deepEqual(by.get('guess 9'), ['guess-b', 'path'], 'its own files come before the session');
+  for (const n of [7, 10, 11]) assert.deepEqual(by.get('guess ' + n), [null, undefined], 'no guess from a tie, a conflict or nothing');
+
+  const titles = async (repo, extra = '') => (await ui(`${path}&repo=${encodeURIComponent(repo)}${extra}`)).items.map(i => i.title);
+  assert.deepEqual(await titles('guess-a'), ['guess 5', 'guess 4', 'guess 2', 'guess 1'], 'stored and guessed in one order');
+  assert.deepEqual(await titles('guess-b'), ['guess 9', 'guess 6', 'guess 3']);
+  assert.deepEqual(await titles('guess-c'), ['guess 8']);
+  assert.deepEqual(await titles(NO_REPO), ['guess 11', 'guess 10', 'guess 7']);
+  const { repos } = await ui(path + '&next_steps=1&by_repo=1');
+  assert.deepEqual(Object.fromEntries(repos.map(r => [r.name, r.count])), { 'guess-a': 4, 'guess-b': 3, 'guess-c': 1, [NO_REPO]: 2 });
+  for (const { name, count } of repos) assert.equal((await titles(name, '&next_steps=1')).length, count, name);
+
+  const stats = await ui('stats');
+  const count = (from, name) => from.repo.find(r => r.name === name)?.count ?? 0;
+  assert.deepEqual(['guess-a', 'guess-b', 'guess-c'].map(name => count(stats, name)), [4, 3, 1]);
+  assert.equal(count(stats, NO_REPO), count(before, NO_REPO) + 3);
+  assert.equal(stats.guessed, before.guessed + 3);
+  assert.equal(stats.repo.reduce((sum, r) => sum + r.count, 0), stats.counts.total);
+
+  const detail = await ui('record?ref=' + all.find(i => i.title === 'guess 8').ref);
+  assert.deepEqual([detail.repo, detail.repo_guess], ['guess-c', 'path']);
+  const exported = [];
+  for (let after = 0; after !== null;) {
+    const page = await (await call('/v1/export?after=' + after, 'sync-t')).json();
+    exported.push(...page.records);
+    after = page.next;
+  }
+  for (const n of [4, 8, 9]) assert.equal(exported.find(r => r.ext_id === 'gs' + n).repo, null, 'the record itself is unchanged');
+});
+
+test('pages of a repository hold stored and guessed records without gaps or repeats', async () => {
+  const at = Date.now() - 3600000;
+  // All at one time, so that the cursor has to use the ref as well.
+  for (let i = 0; i < 3; i += 1) {
+    await load(Array.from({ length: 20 }, (_, n) => ({ ext_id: `gp${i}-${n}`, kind: 'turn', title: `page ${i}-${n}`, body: 'x', category: 'tech',
+      repo: n % 2 ? 'guess-page' : null, files: n % 2 ? '[]' : '["guess-page/a.js"]', occurred_at: at })));
+  }
+  const first = await ui('records?repo=guess-page');
+  assert.equal(first.items.length, 50);
+  const second = await ui('records?repo=guess-page&before=' + encodeURIComponent(first.next));
+  assert.equal(second.next, null);
+  assert.equal(second.items.length, 10);
+  assert.equal(new Set([...first.items, ...second.items].map(i => i.ref)).size, 60);
+});
+
+test('a session marks the repositories that only a guess puts into it', async () => {
+  const at = Date.now() + 120000;
+  const row = (n, repo, files) => ({ ext_id: 'gz' + n, kind: 'turn', title: 'named ' + n, body: 'x', category: 'tech', session: 'gs-named', repo,
+    files: JSON.stringify(files), occurred_at: at + n });
+  await load([row(1, 'guess-x', []), row(2, null, ['C:/w/repos/guess-y/a.js']), row(3, null, [])]);
+  const session = (await ui('sessions')).items.find(i => i.session === 'gs-named');
+  assert.deepEqual([session.repos, session.guessed_repos], [['guess-x'], ['guess-y']]);
 });
 
 test('settled cautions can be left out of the records',async () => {

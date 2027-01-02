@@ -25,6 +25,7 @@ The page itself holds no data. The token stays in the page's memory only, so rel
 No model is called, so both are estimates and can be wrong.
 
 - **Repository**: the folder right below your project folder in the paths of the files involved. A record with no files takes the most common repository of its session.
+- **Guessed repository**: if none was found when a record was stored, the viewer guesses one when it shows the record, and marks it as a guess (推測) with its basis. Counts and filters include it. It looks at the file paths first, then at the other records of the session, and needs two thirds of them to agree; otherwise the record stays without a repository. Guesses are never saved.
 - **Category**: keywords. Records that involve files or technical words count as development. Personal matters, money and health need at least two matching words.
 
 Titles in those three private categories are hidden until you tick the checkbox. This only prevents them from showing by accident; it does not protect the data.
