@@ -96,18 +96,32 @@ export async function searchRecords(db, { query, project, type, limit = 10, incl
   return results;
 }
 
+// Whether a title has the word, as the client judges it: English as a whole word, anything else as a part of the title.
+const inTitle = word => (/^[\x00-\x7f]+$/.test(word)
+  ? { sql: "(instr(' ' || r.tok_title || ' ', ?) > 0)", value: ` ${word} ` }
+  : { sql: '(instr(lower(r.title), ?) > 0)', value: word });
+
 // Candidates for the hint at each prompt: records of one project with any of the words in the title. The client makes the final choice.
 // It runs at every prompt, so it must match few records. That is why it is apart from the search offered to agents.
-export async function relatedRecords(db, { words, project, include_private: includePrivate }) {
+// Common words match many records, so they never add a candidate: they only count in the order. Older clients do not send them.
+export async function relatedRecords(db, { words, common, project, include_private: includePrivate }) {
   if (!Array.isArray(words) || !words.length || words.length > RELATED_WORDS) throw new HttpError(400, `words must list 1 to ${RELATED_WORDS} items`);
-  const match = `{tok_title} : (${anyOf(words.map(word => text(word, 'word', LIMITS.title, { required: true })))})`;
+  const others = common ?? [];
+  if (!Array.isArray(others) || others.length > RELATED_WORDS) throw new HttpError(400, `common must list up to ${RELATED_WORDS} items`);
+  const checked = list => list.map(word => text(word, 'word', LIMITS.title, { required: true }));
+  const match = `{tok_title} : (${anyOf(checked(words))})`;
+  // A word given twice must not count as two shared words.
+  const shared = [...new Set([...words, ...checked(others)].map(word => word.toLowerCase()))].map(inTitle);
   const key = text(project, 'project', LIMITS.key, { required: true });
   // A project that has not sent anything yet simply has no records.
   const known = await db.prepare('SELECT id FROM projects WHERE key = ?').bind(key).first();
   if (!known) return [];
+  // The client needs two shared words, so those titles come first. bm25 alone prefers short records, and with a frequent name
+  // they would fill every row. The rows are already read at this point, so the count reads nothing more.
   // CROSS JOIN fixes the order: starting from the project would read all of its records.
   const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.title, r.session FROM records_fts f CROSS JOIN records r ON r.ref = f.rowid
     WHERE records_fts MATCH ? AND r.deleted = 0 AND r.project_id = ? ${includePrivate === true ? '' : `AND ${notPrivate('r.category')}`}
-    ORDER BY bm25(records_fts), r.occurred_at DESC LIMIT ${RELATED_ROWS}`).bind(match, known.id).all();
+    ORDER BY (${shared.map(word => word.sql).join(' + ')}) >= 2 DESC, bm25(records_fts), r.occurred_at DESC LIMIT ${RELATED_ROWS}`)
+    .bind(match, known.id, ...shared.map(word => word.value)).all();
   return results.map(row => ({ ref: toRef(row), type: row.type, title: row.title, session: row.session }));
 }

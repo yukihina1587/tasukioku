@@ -40,13 +40,15 @@ export function relevant(items, words, { seen, session }) {
 export async function relatedHint(cfg, key, prompt, shown) {
   const query = prompt.length >= MIN_PROMPT ? searchWords(prompt) : '';
   const words = query.split(' ').filter(Boolean);
-  // A title without any of these is never relevant. Common words are not sent: they match many records, and the server would read them all.
+  // A title without any of these is never relevant. Common words match many records, and the server would read them all,
+  // so they are sent apart: the server only uses them to put titles sharing two words first. An older server ignores them.
   const distinctive = words.filter(w => !COMMON.has(w.toLowerCase()));
+  const common = words.filter(w => COMMON.has(w.toLowerCase()));
   if (words.length < 2 || !distinctive.length) return { text: '', refs: [] };
   const response = await serverFetch(cfg)(`${cfg.endpoint}/v1/related`, {
     method: 'POST',
     headers: { authorization: `Bearer ${readToken(cfg, 'mcp-token')}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ words: distinctive, project: key, ...(cfg.includePrivate && { include_private: true }) }),
+    body: JSON.stringify({ words: distinctive, ...(common.length && { common }), project: key, ...(cfg.includePrivate && { include_private: true }) }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`server answered ${response.status}`);

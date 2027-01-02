@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openLocalDb } from '../../agent/src/local-db.mjs';
+import { relatedHint } from '../../recorder/src/related.mjs';
 import { withoutParticles } from '../../spec/particles.mjs';
 import { PRIVATE_CATEGORIES } from '../src/classify.mjs';
 import { countNames } from '../src/guess.mjs';
@@ -85,6 +86,41 @@ test('related records are found by title only, within the project, without priva
   }
   const { result } = await (await call(db, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
   assert.deepEqual(Object.keys(result.tools.find(tool => tool.name === 'search').inputSchema.properties), ['query', 'project', 'type', 'limit'], 'not an option of the public search');
+});
+
+test('a title sharing a common word too is not crowded out by a frequent name', async t => {
+  const db = fresh(t);
+  const title = 'tasukioku の設定を見直した';
+  await load(db, [
+    // The oldest and by far the longest, so that neither bm25 nor the time helps it.
+    row(0, { title, body: Array.from({ length: 300 }, (_, n) => 'word' + n).join(' ') }),
+    ...Array.from({ length: 35 }, (_, n) => row(n + 1, { title: 'tasukioku ' + (n + 1) })),
+    ...Array.from({ length: 5 }, (_, n) => row(n + 50, { title: '設定 ' + n })),
+  ]);
+  const related = async body => (await (await call(db, '/v1/related', { words: ['tasukioku'], project: 'local:demo', ...body })).json()).items;
+  const without = await related();
+  assert.equal(without.length, 30);
+  assert.ok(!without.some(item => item.title === title), 'the records do crowd it out without the common word');
+  const items = await related({ common: ['設定'] });
+  assert.equal(items.length, 30);
+  assert.equal(items[0].title, title);
+  assert.ok(items.every(item => item.title.startsWith('tasukioku')), 'a common word alone brings up nothing');
+  assert.deepEqual(await related({ common: ['tasukioku', 'TASUKIOKU'] }), without, 'a repeated word counts once');
+  assert.deepEqual(await related({ common: [] }), without);
+  assert.deepEqual(await related({ common: null }), without);
+  assert.deepEqual(await related({ common: ['") OR tok_body : ("x', "' OR 1 --"] }), without, 'a common word stays a word');
+  for (const common of ['設定', [1], [''], Array(13).fill('a')]) {
+    assert.equal((await call(db, '/v1/related', { words: ['tasukioku'], common, project: 'local:demo' })).status, 400, JSON.stringify(common));
+  }
+
+  // The whole way from the prompt to the hint.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasukioku-hint-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'mcp-token'), 'mcp-t');
+  t.mock.method(globalThis, 'fetch', (url, init) => worker.fetch(new Request(url, init), { DB: db, SYNC_TOKEN: 'sync-t', MCP_TOKEN: 'mcp-t' }));
+  const hint = await relatedHint({ endpoint: 'http://localhost', dir }, 'local:demo', 'tasukioku の設定', { seen: [], session: 'me' });
+  assert.deepEqual(hint.refs, [items[0].ref]);
+  assert.ok(hint.text.includes(title));
 });
 
 // The statistics as they were counted before, one query for each part.

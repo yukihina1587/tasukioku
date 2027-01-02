@@ -35,8 +35,9 @@ A batch holds at most 20 items and 48000 characters of body text; a request is a
 - `GET /v1/context?project=<key>&max_chars=<n>[&private=1]` -> plain text: the latest handoff of the project, then headlines.
   Records categorized life, money or health are left out unless `private=1`; the MCP tools `search` and `get` take
   `include_private`, which the bridge adds from the user's config.
-- `POST /v1/related` `{words, project, include_private?}` -> `{items: [{ref, type, title, session}]}`: up to 30 records of the project with
-  any of the words (1 to 12) in the title, for the hint at each prompt. An unknown project gives no items. Private records are left out as above.
+- `POST /v1/related` `{words, common?, project, include_private?}` -> `{items: [{ref, type, title, session}]}`: up to 30 records of the project with
+  any of the words (1 to 12) in the title, for the hint at each prompt. Titles sharing two or more of `words` and `common` (up to 12) come first;
+  `common` alone never brings up a record. An unknown project gives no items. Private records are left out as above.
 - A request stopped by the database's daily allowance answers 429 with `{error}`.
 - `POST /mcp` JSON-RPC 2.0: `search`, `get`, `save`, `update`, `delete`, `projects`, `log`.
 - `search` leaves Japanese particles and auxiliary verbs (`spec/particles.mjs`) out of the query, unless nothing else is left.

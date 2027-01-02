@@ -230,7 +230,7 @@ test('common words alone do not bring up a past record', () => {
   assert.deepEqual(relevant([{ ref: 'o4', title: 'saveSnapshot を直した' }], ['save', 'snapshot'], { seen: [], session: 'me' }).map(i => i.ref), ['o4']);
 });
 
-test('a hint asks for titles by its distinctive words only, and still judges by all of them', async t => {
+test('a hint asks for titles by its distinctive words, sends the common ones apart, and judges by all of them', async t => {
   const dir = path.join(makeHome(), '.tasukioku');
   fs.writeFileSync(path.join(dir, 'mcp-token'), 't');
   const sent = [];
@@ -243,11 +243,13 @@ test('a hint asks for titles by its distinctive words only, and still judges by 
   const { text, refs } = await hint('日付の確認と修正をしてください');
   assert.deepEqual(refs, ['t1'], 'a common word counts as the second shared word');
   assert.ok(text.includes('- t1 日付の確認'));
-  assert.deepEqual(sent, [['https://example.invalid/v1/related', { words: ['日付'], project: 'local:demo' }]]);
+  assert.deepEqual(sent, [['https://example.invalid/v1/related', { words: ['日付'], common: ['確認', '修正'], project: 'local:demo' }]]);
   await hint('日付の確認と修正をしてください', { includePrivate: true });
   assert.equal(sent[1][1].include_private, true);
   assert.deepEqual(await hint('設定の確認と修正をしてください'), { text: '', refs: [] });
   assert.equal(sent.length, 2, 'nothing is asked with common words alone');
+  await hint('tasukioku github saveSnapshot');
+  assert.ok(!('common' in sent[2][1]), 'left out when there are none');
 });
 
 test('a turn after a system notice stays under the last real request', () => {
