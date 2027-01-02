@@ -85,27 +85,44 @@ function filters(query) {
   return { where, values };
 }
 
-async function list(db, query) {
+// The FROM and WHERE of a record search, with its values.
+function search(query) {
   const { where, values } = filters(query);
   let from = FROM;
   if (query.get('unresolved') === '1') {
     from += SETTLED;
     where.push('(s.at IS NULL OR s.at < r.occurred_at)');
   }
-  // Long text is sent only to the view that shows it.
-  const steps = query.get('next_steps') === '1'
-    ? `, substr(r.next_steps, 1, ${NEXT_CHARS}) || CASE WHEN length(r.next_steps) > ${NEXT_CHARS} THEN '…' ELSE '' END AS next_steps` : '';
   const words = tokenize(text(query.get('q') ?? '', 'q', 300) ?? '').split(' ').filter(Boolean);
   if (words.length) {
     from += ' JOIN records_fts f ON f.rowid = r.ref';
     where.push('records_fts MATCH ?');
     values.push(words.map(w => `"${w.replaceAll('"', '""')}"`).join(' AND '));
   }
+  return { from, where: where.join(' AND '), values };
+}
+
+// Matches per project. The chosen project and the page are left out, so that the other projects can still be counted.
+async function projectCounts(db, query) {
+  const all = new URLSearchParams(query);
+  all.delete('project');
+  all.delete('before');
+  const { from, where, values } = search(all);
+  return (await db.prepare(`SELECT COALESCE(p.key, '${NONE}') AS name, COUNT(*) AS count
+    ${from} WHERE ${where} GROUP BY 1 ORDER BY 2 DESC, 1`).bind(...values).all()).results;
+}
+
+async function list(db, query) {
+  const { from, where, values } = search(query);
+  // Long text is sent only to the view that shows it.
+  const steps = query.get('next_steps') === '1'
+    ? `, substr(r.next_steps, 1, ${NEXT_CHARS}) || CASE WHEN length(r.next_steps) > ${NEXT_CHARS} THEN '…' ELSE '' END AS next_steps` : '';
   const { results } = await db.prepare(`SELECT r.ref, r.kind, r.type, r.tool, r.repo, r.category, r.title, r.occurred_at, r.device, r.session, p.key AS project${steps}
-    ${from} WHERE ${where.join(' AND ')} ORDER BY r.occurred_at DESC, r.ref DESC LIMIT ${PAGE}`).bind(...values).all();
+    ${from} WHERE ${where} ORDER BY r.occurred_at DESC, r.ref DESC LIMIT ${PAGE}`).bind(...values).all();
   return {
     items: results.map(row => ({ ...row, ref: toRef(row), private: PRIVATE_CATEGORIES.includes(row.category) })),
     next: results.length === PAGE ? `${results.at(-1).occurred_at}:${results.at(-1).ref}` : null,
+    ...(query.get('by_project') === '1' && { projects: await projectCounts(db, query) }),
   };
 }
 
